@@ -1,0 +1,22 @@
+# Environment secrets (never commit!)
+.env
+.env.local
+.env.*.local
+backend/.env
+frontend/.env.local
+
+# Dependencies & build artifacts
+node_modules/
+vendor/
+.next/
+backend/storage/logs/*.log
+backend/database/*.sqlite
+
+# Database backup dumps
+database/backups/*.sql
+database/backups/*.sql.gz
+database/backups/*.dump
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db

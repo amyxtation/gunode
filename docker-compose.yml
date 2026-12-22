@@ -1,0 +1,55 @@
+# Gunode — Root Docker Compose Infrastructure
+# Stage PRD 02: PostgreSQL 16 (ready to expand with laravel, nextjs, nginx in PRD 03/05)
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: gunode-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-gunode}
+      POSTGRES_USER: ${POSTGRES_USER:-gunode_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gunode_secret_change_me}
+      TZ: ${APP_TIMEZONE:-Asia/Jakarta}
+      PGTZ: ${APP_TIMEZONE:-Asia/Jakarta}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./database/init:/docker-entrypoint-initdb.d:ro
+      - ./database/backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gunode_app} -d ${POSTGRES_DB:-gunode}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - gunode_net
+
+  # Optional DB GUI: run with `docker compose --profile tools up -d`
+  pgadmin:
+    image: dpage/pgadmin4:8
+    container_name: gunode-pgadmin
+    profiles: ["tools"]
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@gunode.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin12345}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "${PGADMIN_PORT:-5050}:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - gunode_net
+
+volumes:
+  pg_data:
+    name: gunode_pg_data
+
+networks:
+  gunode_net:
+    name: gunode_network
+    driver: bridge

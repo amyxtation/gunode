@@ -1,0 +1,718 @@
+"use client";
+
+import React, { useMemo, useState } from "react";
+import { KeyRound, Plus, Search, Server, X } from "lucide-react";
+import { useGunode } from "@/context/GunodeContext";
+import { CredentialRow } from "@/components/CredentialRow";
+import {
+  DEVICE_TYPE_LABELS,
+  DeviceStatusBadge,
+  DeviceTypeIcon,
+} from "@/components/DeviceVisuals";
+import { InfoTooltip } from "@/components/InfoTooltip";
+import type { AccessType, DeviceStatus, DeviceType } from "@/types/network";
+
+const DEVICE_TYPES: DeviceType[] = [
+  "router",
+  "switch",
+  "server",
+  "nas",
+  "ap",
+  "firewall",
+];
+
+const ACCESS_TYPES: AccessType[] = [
+  "SSH",
+  "Winbox",
+  "WebGUI",
+  "IPMI",
+  "SMB/NAS",
+  "SNMP",
+];
+
+export default function DevicesPage() {
+  const {
+    hydrated,
+    sites,
+    devices,
+    credentials,
+    selectedSiteId,
+    canEdit,
+    openDeviceDrawer,
+    addDevice,
+    addCredential,
+  } = useGunode();
+
+  const [activeTab, setActiveTab] = useState<"inventory" | "vault">("inventory");
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"all" | DeviceType>("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | DeviceStatus>("all");
+
+  const [showAddDevice, setShowAddDevice] = useState(false);
+  const [devName, setDevName] = useState("");
+  const [devSiteId, setDevSiteId] = useState(sites[0]?.id ?? "");
+  const [devType, setDevType] = useState<DeviceType>("router");
+  const [devVendor, setDevVendor] = useState("");
+  const [devModel, setDevModel] = useState("");
+  const [devSerial, setDevSerial] = useState("");
+  const [devIp, setDevIp] = useState("");
+  const [devMonitorId, setDevMonitorId] = useState("");
+  const [devStatus, setDevStatus] = useState<DeviceStatus>("up");
+  const [devNotes, setDevNotes] = useState("");
+
+  const [showAddCred, setShowAddCred] = useState(false);
+  const [credDeviceId, setCredDeviceId] = useState(devices[0]?.id ?? "");
+  const [credAccessType, setCredAccessType] = useState<AccessType>("SSH");
+  const [credPort, setCredPort] = useState("22");
+  const [credUsername, setCredUsername] = useState("");
+  const [credPassword, setCredPassword] = useState("");
+  const [credNotes, setCredNotes] = useState("");
+
+  const siteMap = useMemo(() => new Map(sites.map((s) => [s.id, s])), [sites]);
+  const deviceMap = useMemo(
+    () => new Map(devices.map((d) => [d.id, d])),
+    [devices]
+  );
+
+  const filteredDevices = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return devices.filter((d) => {
+      if (selectedSiteId !== "all" && d.siteId !== selectedSiteId) return false;
+      if (typeFilter !== "all" && d.type !== typeFilter) return false;
+      if (statusFilter !== "all" && d.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        d.name.toLowerCase().includes(q) ||
+        d.primaryIp.toLowerCase().includes(q) ||
+        (d.vendor ?? "").toLowerCase().includes(q) ||
+        (d.model ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [devices, selectedSiteId, typeFilter, statusFilter, search]);
+
+  const filteredCredentials = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return credentials.filter((c) => {
+      const dev = deviceMap.get(c.deviceId);
+      if (!dev) return false;
+      if (selectedSiteId !== "all" && dev.siteId !== selectedSiteId)
+        return false;
+      if (!q) return true;
+      return (
+        dev.name.toLowerCase().includes(q) ||
+        dev.primaryIp.toLowerCase().includes(q) ||
+        c.accessType.toLowerCase().includes(q) ||
+        c.username.toLowerCase().includes(q)
+      );
+    });
+  }, [credentials, deviceMap, selectedSiteId, search]);
+
+  const handleCreateDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!devName.trim() || !devIp.trim()) return;
+    await addDevice({
+      name: devName.trim(),
+      siteId: devSiteId,
+      type: devType,
+      vendor: devVendor.trim() || undefined,
+      model: devModel.trim() || undefined,
+      serialNumber: devSerial.trim() || undefined,
+      primaryIp: devIp.trim(),
+      librenmsDeviceId: devMonitorId ? Number(devMonitorId) : null,
+      status: devStatus,
+      notes: devNotes.trim() || undefined,
+    });
+    setDevName("");
+    setDevVendor("");
+    setDevModel("");
+    setDevSerial("");
+    setDevIp("");
+    setDevMonitorId("");
+    setDevNotes("");
+    setShowAddDevice(false);
+  };
+
+  const handleCreateCredential = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!credDeviceId || !credUsername.trim() || !credPassword.trim()) return;
+    await addCredential({
+      deviceId: credDeviceId,
+      accessType: credAccessType,
+      port: credPort ? Number(credPort) : null,
+      username: credUsername.trim(),
+      secretValue: credPassword.trim(),
+      notes: credNotes.trim() || undefined,
+    });
+    setCredUsername("");
+    setCredPassword("");
+    setCredNotes("");
+    setShowAddCred(false);
+  };
+
+  if (!hydrated) {
+    return (
+      <div className="h-96 animate-pulse rounded-2xl bg-slate-200 dark:bg-slate-800" />
+    );
+  }
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <h1 className="text-xl font-bold tracking-tight text-slate-900 sm:text-2xl dark:text-white">
+            Devices & Vault
+          </h1>
+          <InfoTooltip text="Network inventory and AES-256 encrypted credential vault. Reveal & copy actions are logged." />
+        </div>
+
+        {canEdit && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={devices.length === 0}
+              onClick={() => {
+                setCredDeviceId(filteredDevices[0]?.id ?? devices[0]?.id ?? "");
+                setShowAddCred(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:bg-slate-50 disabled:opacity-45 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <KeyRound className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              Add Credential
+            </button>
+            <button
+              type="button"
+              disabled={sites.length === 0}
+              title={sites.length === 0 ? "Create a site first" : "Add device"}
+              onClick={() => {
+                setDevSiteId(
+                  selectedSiteId !== "all"
+                    ? selectedSiteId
+                    : sites[0]?.id ?? ""
+                );
+                setShowAddDevice(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-45"
+            >
+              <Plus className="h-4 w-4" />
+              Add Device
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Tabs + Filters */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveTab("inventory")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === "inventory"
+                ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white"
+                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+            }`}
+          >
+            <Server className="h-3.5 w-3.5" />
+            Inventory ({filteredDevices.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("vault")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === "vault"
+                ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white"
+                : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            Vault ({filteredCredentials.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-56">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, IP, vendor..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+            />
+          </div>
+
+          {activeTab === "inventory" && (
+            <>
+              <select
+                value={typeFilter}
+                onChange={(e) =>
+                  setTypeFilter(e.target.value as "all" | DeviceType)
+                }
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="all">All Types</option>
+                {DEVICE_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    {DEVICE_TYPE_LABELS[t]}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as "all" | DeviceStatus)
+                }
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                <option value="all">All Status</option>
+                <option value="up">Online</option>
+                <option value="down">Offline</option>
+              </select>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Content */}
+      {activeTab === "inventory" ? (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          {filteredDevices.length === 0 ? (
+            <div className="p-12 text-center">
+              <Server className="mx-auto h-9 w-9 text-slate-300 dark:text-slate-600" />
+              <p className="mt-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+                No devices found
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-400">
+                    <th className="px-5 py-3">Device</th>
+                    <th className="px-4 py-3">Type</th>
+                    <th className="px-4 py-3">Site</th>
+                    <th className="px-4 py-3">Management IP</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Vault</th>
+                    <th className="px-5 py-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredDevices.map((dev) => {
+                    const site = siteMap.get(dev.siteId);
+                    const credCount = credentials.filter(
+                      (c) => c.deviceId === dev.id
+                    ).length;
+
+                    return (
+                      <tr
+                        key={dev.id}
+                        onClick={() => openDeviceDrawer(dev.id, "overview")}
+                        className="cursor-pointer transition hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-2.5">
+                            <div
+                              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                                dev.status === "down"
+                                  ? "bg-red-50 text-red-600 dark:bg-red-500/15 dark:text-red-400"
+                                  : "bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400"
+                              }`}
+                            >
+                              <DeviceTypeIcon
+                                type={dev.type}
+                                className="h-4 w-4"
+                              />
+                            </div>
+                            <div>
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {dev.name}
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                {[dev.vendor, dev.model]
+                                  .filter(Boolean)
+                                  .join(" ") || "—"}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 font-medium text-slate-600 dark:text-slate-300">
+                          {DEVICE_TYPE_LABELS[dev.type]}
+                        </td>
+                        <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300">
+                          {site?.name ?? "—"}
+                        </td>
+                        <td className="px-4 py-3.5 font-mono font-semibold text-slate-800 dark:text-slate-200">
+                          {dev.primaryIp}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <DeviceStatusBadge status={dev.status} />
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            <KeyRound className="h-3 w-3 text-slate-400" />
+                            {credCount}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openDeviceDrawer(dev.id, "credentials");
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-indigo-400"
+                          >
+                            <KeyRound className="h-3 w-3" />
+                            Credentials
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : filteredCredentials.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center dark:border-slate-800 dark:bg-slate-900">
+          <KeyRound className="mx-auto h-9 w-9 text-slate-300 dark:text-slate-600" />
+          <p className="mt-3 text-sm font-semibold text-slate-700 dark:text-slate-200">
+            No credentials found
+          </p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {filteredCredentials.map((cred) => {
+            const dev = deviceMap.get(cred.deviceId);
+            return (
+              <CredentialRow
+                key={cred.id}
+                credential={cred}
+                deviceLabel={dev ? `${dev.name} (${dev.primaryIp})` : undefined}
+                showDeviceLink
+              />
+            );
+          })}
+        </div>
+      )}
+
+      {/* Add Device Modal */}
+      {showAddDevice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
+          <form
+            onSubmit={handleCreateDevice}
+            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Add Device
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddDevice(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Device Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={devName}
+                  onChange={(e) => setDevName(e.target.value)}
+                  placeholder="Core-Router-HQ"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Site
+                </label>
+                <select
+                  value={devSiteId}
+                  onChange={(e) => setDevSiteId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {sites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Type
+                </label>
+                <select
+                  value={devType}
+                  onChange={(e) => setDevType(e.target.value as DeviceType)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {DEVICE_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {DEVICE_TYPE_LABELS[t]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Management IP
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={devIp}
+                  onChange={(e) => setDevIp(e.target.value)}
+                  placeholder="10.10.10.1"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Status
+                </label>
+                <select
+                  value={devStatus}
+                  onChange={(e) => setDevStatus(e.target.value as DeviceStatus)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="up">Online</option>
+                  <option value="down">Offline</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Vendor
+                </label>
+                <input
+                  type="text"
+                  value={devVendor}
+                  onChange={(e) => setDevVendor(e.target.value)}
+                  placeholder="MikroTik / Cisco / Dell"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Model
+                </label>
+                <input
+                  type="text"
+                  value={devModel}
+                  onChange={(e) => setDevModel(e.target.value)}
+                  placeholder="CCR2116-12G-4S+"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Serial Number
+                </label>
+                <input
+                  type="text"
+                  value={devSerial}
+                  onChange={(e) => setDevSerial(e.target.value)}
+                  placeholder="SN-0019283"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Monitor ID
+                </label>
+                <input
+                  type="number"
+                  value={devMonitorId}
+                  onChange={(e) => setDevMonitorId(e.target.value)}
+                  placeholder="101"
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Notes
+                </label>
+                <textarea
+                  rows={2}
+                  value={devNotes}
+                  onChange={(e) => setDevNotes(e.target.value)}
+                  placeholder="Optional notes..."
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddDevice(false)}
+                className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                Save Device
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add Credential Modal */}
+      {showAddCred && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
+          <form
+            onSubmit={handleCreateCredential}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Add Credential
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowAddCred(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Device
+                </label>
+                <select
+                  required
+                  value={credDeviceId}
+                  onChange={(e) => setCredDeviceId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.primaryIp})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Access Type
+                  </label>
+                  <select
+                    value={credAccessType}
+                    onChange={(e) => {
+                      const val = e.target.value as AccessType;
+                      setCredAccessType(val);
+                      const ports: Record<AccessType, string> = {
+                        SSH: "22",
+                        Winbox: "8291",
+                        WebGUI: "443",
+                        IPMI: "443",
+                        "SMB/NAS": "5001",
+                        SNMP: "161",
+                      };
+                      setCredPort(ports[val]);
+                    }}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    {ACCESS_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Port
+                  </label>
+                  <input
+                    type="number"
+                    value={credPort}
+                    onChange={(e) => setCredPort(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Username
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={credUsername}
+                    onChange={(e) => setCredUsername(e.target.value)}
+                    placeholder="netadmin"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={credPassword}
+                    onChange={(e) => setCredPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  Notes
+                </label>
+                <input
+                  type="text"
+                  value={credNotes}
+                  onChange={(e) => setCredNotes(e.target.value)}
+                  placeholder="Optional notes..."
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                />
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowAddCred(false)}
+                className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                Save to Vault
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}
