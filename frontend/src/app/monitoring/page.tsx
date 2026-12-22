@@ -11,6 +11,7 @@ import {
   Check,
   CheckCircle2,
   Cpu,
+  Download,
   Gauge,
   KeyRound,
   LineChart,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 import { useGunode } from "@/context/GunodeContext";
 import { MinimalMetricChart } from "@/components/monitoring/MinimalMetricChart";
+import { ImportRemoteDevicesModal } from "@/components/monitoring/ImportRemoteDevicesModal";
 import {
   DEVICE_TYPE_LABELS,
   DeviceStatusBadge,
@@ -56,6 +58,7 @@ function MetricBar({ value }: { value: number }) {
 export default function MonitoringPage() {
   const {
     hydrated,
+    dataMode,
     sites,
     devices,
     telemetry,
@@ -86,6 +89,7 @@ export default function MonitoringPage() {
 
   const [mappingDevice, setMappingDevice] = useState<Device | null>(null);
   const [monitorIdInput, setMonitorIdInput] = useState("");
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   useEffect(() => {
     if (!autoSync) return;
@@ -303,6 +307,17 @@ export default function MonitoringPage() {
             <Activity className="h-3.5 w-3.5" />
             {autoSync ? `Auto (${countdown}s)` : "Auto Off"}
           </button>
+
+          {dataMode === "api" && canEdit && (
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Import Devices
+            </button>
+          )}
 
           <button
             type="button"
@@ -918,6 +933,10 @@ export default function MonitoringPage() {
           </form>
         </div>
       )}
+      <ImportRemoteDevicesModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+      />
     </div>
   );
 }

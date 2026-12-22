@@ -553,4 +553,67 @@ class GunodeApiTest extends TestCase
         Http::assertSent(fn ($req) => $req->url() === 'http://10.43.11.85:8732/api/v0/devices'
             && $req->hasHeader('X-Auth-Token', 'secret_token_9999'));
     }
+
+    public function test_poller_remote_devices_discovery_and_import(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $this->putJson('/api/monitoring/settings', [
+            'base_url' => 'http://10.43.11.85:8732',
+            'api_token' => 'secret_token_import',
+        ])->assertOk();
+
+        Http::fake([
+            'http://10.43.11.85:8732/api/v0/devices' => Http::response([
+                'status' => 'ok',
+                'devices' => [
+                    [
+                        'device_id' => 102,
+                        'hostname' => '10.10.10.1',
+                        'sysName' => 'Core-Router-A',
+                        'ip' => '10.10.10.1',
+                        'os' => 'routeros',
+                        'hardware' => 'CCR2004',
+                        'type' => 'network',
+                        'status' => 1,
+                    ],
+                    [
+                        'device_id' => 205,
+                        'hostname' => '10.10.10.25',
+                        'sysName' => 'Dist-Switch-25',
+                        'ip' => '10.10.10.25',
+                        'os' => 'procurve',
+                        'hardware' => 'Aruba 2930F',
+                        'type' => 'network',
+                        'status' => 1,
+                    ],
+                ],
+            ], 200),
+            'http://10.43.11.85:8732/api/v0/*' => Http::response(['status' => 'ok'], 200),
+        ]);
+
+        // Discovery shows 1 already linked (102) and 1 new (205)
+        $this->getJson('/api/monitoring/remote-devices')
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonCount(2, 'devices')
+            ->assertJsonPath('devices.0.already_linked', true)
+            ->assertJsonPath('devices.1.already_linked', false)
+            ->assertJsonPath('devices.1.type', 'switch')
+            ->assertJsonPath('devices.1.vendor', 'HPE Aruba');
+
+        // Import device #205 into Site A
+        $this->postJson('/api/monitoring/import', [
+            'site_id' => $this->siteA->id,
+            'remote_device_ids' => [205],
+        ])->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('imported', 1);
+
+        $imported = Device::where('librenms_device_id', 205)->first();
+        $this->assertNotNull($imported);
+        $this->assertSame('Dist-Switch-25', $imported->name);
+        $this->assertSame('10.10.10.25', $imported->primary_ip);
+        $this->assertSame('switch', $imported->type);
+    }
 }

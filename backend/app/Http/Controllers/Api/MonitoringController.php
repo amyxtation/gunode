@@ -94,6 +94,38 @@ class MonitoringController extends Controller
         return response()->json($result, $result['ok'] ? 200 : 502);
     }
 
+    public function remoteDevices(LibreNmsService $service): JsonResponse
+    {
+        $result = $service->listRemoteDevices();
+
+        return response()->json($result, $result['ok'] ? 200 : 502);
+    }
+
+    public function importDevices(Request $request, LibreNmsService $service, AuditLogger $audit): JsonResponse
+    {
+        $validated = $request->validate([
+            'site_id' => ['required', 'integer', 'exists:sites,id'],
+            'remote_device_ids' => ['required', 'array', 'min:1'],
+            'remote_device_ids.*' => ['integer'],
+        ]);
+
+        $result = $service->importRemoteDevices(
+            (int) $validated['site_id'],
+            $validated['remote_device_ids']
+        );
+
+        $audit->record(
+            $request->user(),
+            'librenms_sync',
+            'System',
+            (int) $validated['site_id'],
+            $result['message'],
+            $request
+        );
+
+        return response()->json($result, $result['ok'] ? 200 : 502);
+    }
+
     public function sync(Request $request, LibreNmsService $service, AuditLogger $audit): JsonResponse
     {
         $result = $service->syncDevices();

@@ -67,6 +67,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
         Route::post('/librenms/sync', [MonitoringController::class, 'sync']);
         Route::post('/monitoring/test', [MonitoringController::class, 'testConnection']);
+        Route::get('/monitoring/remote-devices', [MonitoringController::class, 'remoteDevices']);
+        Route::post('/monitoring/import', [MonitoringController::class, 'importDevices']);
         Route::post('/monitoring/alerts/{alert}/acknowledge', [MonitoringController::class, 'acknowledgeAlert']);
 
         // User Management: Operator can view & create only; Viewer has NO access (403)

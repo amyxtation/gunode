@@ -161,6 +161,199 @@ class LibreNmsService
     }
 
     /**
+     * Fetch available remote devices from the configured poller for preview/import.
+     *
+     * @return array{
+     *     ok: bool,
+     *     devices: array<int, array<string, mixed>>,
+     *     message: string
+     * }
+     */
+    public function listRemoteDevices(): array
+    {
+        $cfg = $this->resolveConfig();
+        $apiBaseUrl = $cfg['api_base_url'];
+        $token = $cfg['token'];
+
+        if ($apiBaseUrl === '' || $token === '') {
+            return [
+                'ok' => false,
+                'devices' => [],
+                'message' => 'Poller endpoint and API token must be configured first.',
+            ];
+        }
+
+        try {
+            $response = $this->httpClient($token, $cfg['timeout'], $cfg['verify_ssl'])
+                ->get("{$apiBaseUrl}/devices");
+
+            if (! $response->successful()) {
+                return [
+                    'ok' => false,
+                    'devices' => [],
+                    'message' => "Poller API returned HTTP {$response->status()}.",
+                ];
+            }
+
+            $remoteDevices = is_array($response->json('devices')) ? $response->json('devices') : [];
+            $existing = Device::all();
+            $byRemoteId = $existing
+                ->filter(fn (Device $d) => $d->librenms_device_id !== null)
+                ->keyBy('librenms_device_id');
+            $byIp = $existing
+                ->filter(fn (Device $d) => ! empty($d->primary_ip))
+                ->keyBy(fn (Device $d) => $this->stripCidrMask((string) $d->primary_ip));
+
+            $mapped = [];
+            foreach ($remoteDevices as $remote) {
+                $remoteId = isset($remote['device_id']) ? (int) $remote['device_id'] : null;
+                if ($remoteId === null) {
+                    continue;
+                }
+
+                $ip = $this->extractValidIp($remote);
+                $linked = $byRemoteId->get($remoteId) ?? ($ip ? $byIp->get($ip) : null);
+                $isUp = isset($remote['status']) && (int) $remote['status'] === 1;
+
+                $mapped[] = [
+                    'remote_id' => $remoteId,
+                    'name' => $this->extractDisplayName($remote, $remoteId),
+                    'hostname' => (string) ($remote['hostname'] ?? ''),
+                    'primary_ip' => $ip,
+                    'os' => (string) ($remote['os'] ?? ''),
+                    'vendor' => $this->inferVendor($remote),
+                    'model' => trim((string) ($remote['hardware'] ?? '')) ?: null,
+                    'type' => $this->inferDeviceType($remote),
+                    'location' => trim((string) ($remote['location'] ?? '')) ?: null,
+                    'status' => $isUp ? 'up' : 'down',
+                    'already_linked' => $linked !== null,
+                    'linked_device_id' => $linked?->id,
+                    'linked_device_name' => $linked?->name,
+                ];
+            }
+
+            return [
+                'ok' => true,
+                'devices' => $mapped,
+                'message' => count($mapped).' devices discovered on poller.',
+            ];
+        } catch (ConnectionException) {
+            return [
+                'ok' => false,
+                'devices' => [],
+                'message' => "Cannot reach poller at {$apiBaseUrl}.",
+            ];
+        } catch (Throwable $e) {
+            Log::error('Poller listRemoteDevices error', ['error' => $e->getMessage()]);
+
+            return [
+                'ok' => false,
+                'devices' => [],
+                'message' => 'Failed to load remote devices from poller.',
+            ];
+        }
+    }
+
+    /**
+     * Import selected remote devices from the poller into a Gunode Site and run initial sync.
+     *
+     * @param  array<int, int>  $remoteDeviceIds
+     * @return array{
+     *     ok: bool,
+     *     imported: int,
+     *     linked: int,
+     *     skipped: int,
+     *     message: string
+     * }
+     */
+    public function importRemoteDevices(int $siteId, array $remoteDeviceIds): array
+    {
+        $list = $this->listRemoteDevices();
+        if (! $list['ok']) {
+            return [
+                'ok' => false,
+                'imported' => 0,
+                'linked' => 0,
+                'skipped' => 0,
+                'message' => $list['message'],
+            ];
+        }
+
+        $wanted = array_flip(array_map('intval', $remoteDeviceIds));
+        $imported = 0;
+        $linked = 0;
+        $skipped = 0;
+
+        foreach ($list['devices'] as $item) {
+            $remoteId = (int) $item['remote_id'];
+            if (! empty($wanted) && ! isset($wanted[$remoteId])) {
+                continue;
+            }
+
+            // If already linked by remote_id, skip
+            $existingByRemote = Device::where('librenms_device_id', $remoteId)->first();
+            if ($existingByRemote) {
+                $skipped++;
+                continue;
+            }
+
+            // If a Gunode device already has this IP, link it instead of duplicating
+            $ip = $item['primary_ip'];
+            if ($ip) {
+                $existingByIp = Device::all()->first(
+                    fn (Device $d) => $d->primary_ip && $this->stripCidrMask((string) $d->primary_ip) === $ip
+                );
+                if ($existingByIp) {
+                    $existingByIp->update(['librenms_device_id' => $remoteId]);
+                    $linked++;
+                    continue;
+                }
+            }
+
+            Device::create([
+                'site_id' => $siteId,
+                'name' => $item['name'],
+                'type' => $item['type'],
+                'vendor' => $item['vendor'],
+                'model' => $item['model'],
+                'primary_ip' => $ip,
+                'librenms_device_id' => $remoteId,
+                'status' => $item['status'],
+                'uptime_text' => $item['status'] === 'up' ? 'Online' : 'Down',
+                'notes' => $item['location'] ? "Imported from poller ({$item['location']})" : 'Imported from poller',
+            ]);
+            $imported++;
+        }
+
+        // Immediately populate telemetry, uptime, and alerts for imported/linked devices
+        if ($imported > 0 || $linked > 0) {
+            $this->syncDevices();
+        }
+
+        $parts = [];
+        if ($imported > 0) {
+            $parts[] = "{$imported} imported";
+        }
+        if ($linked > 0) {
+            $parts[] = "{$linked} linked";
+        }
+        if ($skipped > 0) {
+            $parts[] = "{$skipped} skipped";
+        }
+        $summary = empty($parts)
+            ? 'No new devices were imported.'
+            : 'Device import complete: '.implode(', ', $parts).'.';
+
+        return [
+            'ok' => true,
+            'imported' => $imported,
+            'linked' => $linked,
+            'skipped' => $skipped,
+            'message' => $summary,
+        ];
+    }
+
+    /**
      * Sync device status, telemetry snapshots, and active alerts from the poller API.
      *
      * @return array{
@@ -561,6 +754,126 @@ class LibreNmsService
     private function stripCidrMask(string $ip): string
     {
         return trim(explode('/', $ip, 2)[0]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $remote
+     */
+    private function extractValidIp(array $remote): ?string
+    {
+        foreach (['ip', 'hostname', 'overwrite_ip'] as $key) {
+            $raw = isset($remote[$key]) ? trim((string) $remote[$key]) : '';
+            if ($raw === '') {
+                continue;
+            }
+            $candidate = $this->stripCidrMask($raw);
+            if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $remote
+     */
+    private function extractDisplayName(array $remote, int $remoteId): string
+    {
+        foreach (['display', 'sysName', 'hostname'] as $key) {
+            $val = isset($remote[$key]) ? trim((string) $remote[$key]) : '';
+            if ($val !== '') {
+                return mb_substr($val, 0, 255);
+            }
+        }
+
+        return "Device #{$remoteId}";
+    }
+
+    /**
+     * @param  array<string, mixed>  $remote
+     */
+    private function inferVendor(array $remote): ?string
+    {
+        $os = strtolower(trim((string) ($remote['os'] ?? '')));
+        $hw = trim((string) ($remote['hardware'] ?? ''));
+
+        $map = [
+            'routeros' => 'MikroTik',
+            'swos' => 'MikroTik',
+            'ios' => 'Cisco',
+            'iosxe' => 'Cisco',
+            'nxos' => 'Cisco',
+            'asa' => 'Cisco',
+            'fortigate' => 'Fortinet',
+            'fortios' => 'Fortinet',
+            'unifi' => 'Ubiquiti',
+            'airos' => 'Ubiquiti',
+            'edgeos' => 'Ubiquiti',
+            'junos' => 'Juniper',
+            'procurve' => 'HPE Aruba',
+            'arubaos' => 'HPE Aruba',
+            'arubaos-cx' => 'HPE Aruba',
+            'ruijie' => 'Ruijie',
+            'huawei' => 'Huawei',
+            'vrp' => 'Huawei',
+            'tp-link' => 'TP-Link',
+            'tplink' => 'TP-Link',
+            'pfsense' => 'Netgate',
+            'opnsense' => 'OPNsense',
+            'synology' => 'Synology',
+            'qnap' => 'QNAP',
+            'linux' => 'Linux',
+            'windows' => 'Microsoft',
+            'vmware' => 'VMware',
+            'proxmox' => 'Proxmox',
+        ];
+
+        if (isset($map[$os])) {
+            return $map[$os];
+        }
+        if ($os !== '') {
+            return ucfirst($os);
+        }
+
+        return $hw !== '' ? explode(' ', $hw)[0] : null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $remote
+     */
+    private function inferDeviceType(array $remote): string
+    {
+        $type = strtolower(trim((string) ($remote['type'] ?? '')));
+        $os = strtolower(trim((string) ($remote['os'] ?? '')));
+        $hw = strtolower(trim((string) ($remote['hardware'] ?? '')));
+        $name = strtolower(trim((string) ($remote['sysName'] ?? ($remote['hostname'] ?? ''))));
+        $haystack = "{$type} {$os} {$hw} {$name}";
+
+        if (preg_match('/firewall|fortigate|fortios|pfsense|opnsense|paloalto|sophos|asa/', $haystack)) {
+            return 'firewall';
+        }
+        if (preg_match('/wireless|unifi|uap|airos|cambium|access.?point|\bap\b/', $haystack)) {
+            return 'ap';
+        }
+        if (preg_match('/storage|synology|qnap|truenas|\bnas\b/', $haystack)) {
+            return 'nas';
+        }
+        if (preg_match('/server|linux|windows|vmware|esxi|proxmox|ubuntu|debian|centos/', $haystack)) {
+            return 'server';
+        }
+        if (preg_match('/switch|swos|crs\d|css\d|catalyst|procurve|arubaos|c2960|c9200|c9300|sg300/', $haystack)) {
+            return 'switch';
+        }
+        if (preg_match('/router|routeros|ccr|rb\d|vyos|junos|edgerouter|mikrotik/', $haystack)) {
+            return 'router';
+        }
+        if ($type === 'network') {
+            return 'switch';
+        }
+
+        // PostgreSQL ck_devices_type allows: router, switch, server, nas, ap, firewall
+        return 'server';
     }
 
     private function formatUptime(int $seconds): string
