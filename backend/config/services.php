@@ -35,10 +35,4 @@ return [
         ],
     ],
 
-    'librenms' => [
-        'base_url' => rtrim((string) env('LIBRENMS_BASE_URL', 'http://10.10.10.5/api/v0'), '/'),
-        'api_token' => env('LIBRENMS_API_TOKEN', ''),
-        'timeout' => (int) env('LIBRENMS_TIMEOUT', 10),
-    ],
-
 ];

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -14,7 +14,8 @@ import {
   Menu,
   Moon,
   Network,
-  RefreshCw,
+  PanelLeftClose,
+  PanelLeftOpen,
   Search,
   Settings,
   Sun,
@@ -90,13 +91,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     canViewUsers,
     globalSearch,
     setGlobalSearch,
-    triggerLibreNmsSync,
-    isSyncingLibreNms,
     openDeviceDrawer,
   } = useGunode();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        if (window.localStorage.getItem("gunode_sidebar_collapsed") === "1") {
+          setSidebarCollapsed(true);
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          "gunode_sidebar_collapsed",
+          next ? "1" : "0"
+        );
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  };
 
   if (hydrated && !isAuthenticated) {
     return (
@@ -130,23 +158,72 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex h-16 items-center gap-3 border-b border-slate-200 px-5 dark:border-slate-800">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-600/30">
-            <Network className="h-5 w-5" />
+      {/* Desktop Sidebar (Sticky full viewport height + Collapsible) */}
+      <aside
+        className={`sticky top-0 hidden h-screen shrink-0 flex-col border-r border-slate-200 bg-white transition-[width] duration-200 lg:flex dark:border-slate-800 dark:bg-slate-900 ${
+          sidebarCollapsed ? "w-[72px]" : "w-64"
+        }`}
+      >
+        <div
+          className={`flex h-16 shrink-0 items-center border-b border-slate-200 dark:border-slate-800 ${
+            sidebarCollapsed ? "justify-center px-2" : "justify-between px-4"
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <button
+              type="button"
+              onClick={sidebarCollapsed ? toggleSidebar : undefined}
+              title={sidebarCollapsed ? "Expand sidebar" : "Gunode"}
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-600/30 ${
+                sidebarCollapsed ? "hover:bg-indigo-700" : "cursor-default"
+              }`}
+            >
+              <Network className="h-5 w-5" />
+            </button>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <span className="block truncate text-base font-bold tracking-tight text-slate-900 dark:text-white">
+                  Gunode
+                </span>
+                <span className="block truncate text-[11px] font-medium text-slate-400">
+                  Network & IPAM
+                </span>
+              </div>
+            )}
           </div>
-          <div>
-            <span className="block text-base font-bold tracking-tight text-slate-900 dark:text-white">
-              Gunode
-            </span>
-            <span className="block text-[11px] font-medium text-slate-400">
-              Network & IPAM
-            </span>
-          </div>
+
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-4">
+        {sidebarCollapsed && (
+          <div className="flex shrink-0 justify-center border-b border-slate-100 py-2 dark:border-slate-800/80">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        <nav
+          className={`flex-1 space-y-1 overflow-visible py-4 ${
+            sidebarCollapsed ? "px-2" : "px-3"
+          }`}
+        >
           {NAV_ITEMS.filter(
             (item) => !item.requireCanViewUsers || canViewUsers
           ).map((item) => {
@@ -155,6 +232,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               item.href === "/"
                 ? pathname === "/"
                 : pathname.startsWith(item.href);
+
+            if (sidebarCollapsed) {
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  title={item.label}
+                  aria-label={item.label}
+                  className={`relative flex items-center justify-center rounded-xl py-2.5 transition ${
+                    active
+                      ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300"
+                      : "text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100"
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      active
+                        ? "text-indigo-600 dark:text-indigo-400"
+                        : "text-slate-400"
+                    }`}
+                  />
+                  {(item.href === "/" || item.href === "/monitoring") &&
+                    downCount > 0 && (
+                      <span className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900" />
+                    )}
+                </Link>
+              );
+            }
 
             return (
               <div
@@ -192,68 +297,117 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
 
-        {/* Active User Footer */}
-        <div className="space-y-2 border-t border-slate-200 p-3 dark:border-slate-800">
-          <div className="flex items-center justify-between px-1 text-[10px] font-semibold">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 ${
-                dataMode === "api"
-                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400"
-                  : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400"
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  dataMode === "api" ? "bg-emerald-500" : "bg-amber-500"
-                }`}
-              />
-              {dataMode === "api" ? "Live API" : "Offline Demo"}
-            </span>
-            {dataMode === "api" ? (
-              <button
-                type="button"
-                onClick={() => void logout()}
-                title="Sign out"
-                className="inline-flex items-center gap-1 text-slate-400 transition hover:text-red-600 dark:hover:text-red-400"
+        {/* Active User Footer (Always pinned to viewport bottom) */}
+        <div
+          className={`shrink-0 border-t border-slate-200 dark:border-slate-800 ${
+            sidebarCollapsed ? "flex flex-col items-center gap-2 p-2" : "space-y-2 p-3"
+          }`}
+        >
+          {sidebarCollapsed ? (
+            <>
+              <Link
+                href="/settings"
+                title={`${activeUser.name} (@${activeUser.username}) — ${activeUser.role.toUpperCase()}`}
+                className="relative flex h-9 w-9 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white shadow-xs transition hover:bg-indigo-700"
               >
-                <LogOut className="h-3 w-3" />
-                Sign Out
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={switchToApiLogin}
-                title="Sign in to API"
-                className="inline-flex items-center gap-1 text-indigo-600 hover:underline dark:text-indigo-400"
-              >
-                <LogIn className="h-3 w-3" />
-                API Login
-              </button>
-            )}
-          </div>
+                {activeUser.name
+                  .split(" ")
+                  .map((n) => n[0])
+                  .join("")
+                  .slice(0, 2)
+                  .toUpperCase()}
+                <span
+                  className={`absolute right-0 bottom-0 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-slate-900 ${
+                    dataMode === "api" ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                />
+              </Link>
+              {dataMode === "api" ? (
+                <button
+                  type="button"
+                  onClick={() => void logout()}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={switchToApiLogin}
+                  title="Sign in to API"
+                  aria-label="Sign in to API"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-indigo-600 transition hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
+                >
+                  <LogIn className="h-4 w-4" />
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between px-1 text-[10px] font-semibold">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 ${
+                    dataMode === "api"
+                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400"
+                      : "bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-400"
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      dataMode === "api" ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                  />
+                  {dataMode === "api" ? "Live API" : "Offline Demo"}
+                </span>
+                {dataMode === "api" ? (
+                  <button
+                    type="button"
+                    onClick={() => void logout()}
+                    title="Sign out"
+                    className="inline-flex items-center gap-1 text-slate-400 transition hover:text-red-600 dark:hover:text-red-400"
+                  >
+                    <LogOut className="h-3 w-3" />
+                    Sign Out
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={switchToApiLogin}
+                    title="Sign in to API"
+                    className="inline-flex items-center gap-1 text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    <LogIn className="h-3 w-3" />
+                    API Login
+                  </button>
+                )}
+              </div>
 
-          <Link
-            href="/settings"
-            className="flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2.5 transition hover:bg-slate-100 dark:bg-slate-800/60 dark:hover:bg-slate-800"
-          >
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
-              {activeUser.name
-                .split(" ")
-                .map((n) => n[0])
-                .join("")
-                .slice(0, 2)
-                .toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
-                {activeUser.name}
-              </p>
-              <p className="truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                <span className="font-mono">@{activeUser.username}</span> •{" "}
-                <span className="uppercase">{activeUser.role}</span>
-              </p>
-            </div>
-          </Link>
+              <Link
+                href="/settings"
+                className="flex items-center gap-2.5 rounded-xl bg-slate-50 px-3 py-2.5 transition hover:bg-slate-100 dark:bg-slate-800/60 dark:hover:bg-slate-800"
+              >
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white">
+                  {activeUser.name
+                    .split(" ")
+                    .map((n) => n[0])
+                    .join("")
+                    .slice(0, 2)
+                    .toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    {activeUser.name}
+                  </p>
+                  <p className="truncate text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                    <span className="font-mono">@{activeUser.username}</span> •{" "}
+                    <span className="uppercase">{activeUser.role}</span>
+                  </p>
+                </div>
+              </Link>
+            </>
+          )}
         </div>
       </aside>
 
@@ -407,21 +561,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => void triggerLibreNmsSync()}
-              disabled={isSyncingLibreNms}
-              title="Refresh device status now"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 ${
-                  isSyncingLibreNms ? "animate-spin" : ""
-                }`}
-              />
-              <span className="hidden sm:inline">Sync Status</span>
-            </button>
 
             <button
               type="button"

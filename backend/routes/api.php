@@ -41,7 +41,11 @@ Route::middleware('auth:sanctum')->group(function (): void {
 
     Route::get('/monitoring/overview', [MonitoringController::class, 'overview']);
     Route::get('/monitoring/settings', [MonitoringController::class, 'settings']);
+    Route::get('/monitoring/metrics', [MonitoringController::class, 'aggregateMetrics']);
     Route::get('/monitoring/devices/{device}/metrics', [MonitoringController::class, 'deviceMetrics']);
+    Route::get('/monitoring/devices/{device}/interfaces', [MonitoringController::class, 'deviceInterfaces']);
+    Route::get('/monitoring/devices/{device}/interfaces/{ifIndex}/metrics', [MonitoringController::class, 'interfaceMetrics']);
+    Route::get('/monitoring/devices/{device}/live-ping', [MonitoringController::class, 'livePing']);
 
     // Operator & Admin endpoints (IPAM, Topology, Devices create/update, Credentials reveal/manage, Sync)
     Route::middleware('role:admin,operator')->group(function (): void {
@@ -65,10 +69,10 @@ Route::middleware('auth:sanctum')->group(function (): void {
         Route::post('/credentials/{credential}/reveal', [CredentialController::class, 'reveal']);
         Route::delete('/credentials/{credential}', [CredentialController::class, 'destroy']);
 
-        Route::post('/librenms/sync', [MonitoringController::class, 'sync']);
-        Route::post('/monitoring/test', [MonitoringController::class, 'testConnection']);
-        Route::get('/monitoring/remote-devices', [MonitoringController::class, 'remoteDevices']);
-        Route::post('/monitoring/import', [MonitoringController::class, 'importDevices']);
+        Route::post('/monitoring/poll', [MonitoringController::class, 'pollAll']);
+        Route::post('/devices/{device}/poll', [MonitoringController::class, 'pollDevice']);
+        Route::post('/monitoring/test-email', [MonitoringController::class, 'testEmail']);
+        Route::post('/monitoring/test-whatsapp', [MonitoringController::class, 'testWhatsApp']);
         Route::post('/monitoring/alerts/{alert}/acknowledge', [MonitoringController::class, 'acknowledgeAlert']);
 
         // User Management: Operator can view & create only; Viewer has NO access (403)

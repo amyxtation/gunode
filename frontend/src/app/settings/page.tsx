@@ -4,22 +4,23 @@ import React, { useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
-  AlertTriangle,
+  Bell,
   CheckCircle2,
   ClipboardList,
-  Download,
+  Mail,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   Save,
+  Send,
   Shield,
   Users,
 } from "lucide-react";
 import { useGunode } from "@/context/GunodeContext";
 import { formatTimestamp } from "@/components/DeviceVisuals";
 import { InfoTooltip } from "@/components/InfoTooltip";
-import { ImportRemoteDevicesModal } from "@/components/monitoring/ImportRemoteDevicesModal";
 import { UserManagementPanel } from "@/components/UserManagementPanel";
-import type { AuditLog } from "@/types/network";
+import type { AuditLog, WhatsAppProvider } from "@/types/network";
 
 const ACTION_LABELS: Record<
   AuditLog["action"],
@@ -116,7 +117,7 @@ const ACTION_LABELS: Record<
       "bg-red-50 text-red-700 ring-red-600/20 dark:bg-red-500/15 dark:text-red-300",
   },
   librenms_sync: {
-    label: "Status Sync",
+    label: "Monitoring Poll",
     style:
       "bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-300",
   },
@@ -127,10 +128,11 @@ export default function SettingsPage() {
     hydrated,
     dataMode,
     logout,
-    librenms,
+    librenms: mon,
     updateLibreNmsSettings,
-    testLibreNmsConnection,
     triggerLibreNmsSync,
+    testEmailNotification,
+    testWhatsAppNotification,
     isSyncingLibreNms,
     users,
     activeUser,
@@ -141,31 +143,84 @@ export default function SettingsPage() {
     resetDemoData,
   } = useGunode();
 
-  const [activeTab, setActiveTab] = useState<"sync" | "users" | "audit">(
-    "sync"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "monitoring" | "notifications" | "users" | "audit"
+  >("monitoring");
 
-  const [baseUrlDraft, setBaseUrlDraft] = useState<string | null>(null);
-  const [tokenInput, setTokenInput] = useState("");
+  // Native Poller drafts
   const [intervalDraft, setIntervalDraft] = useState<1 | 2 | 5 | null>(null);
-  const [verifySslDraft, setVerifySslDraft] = useState<boolean | null>(null);
+  const [snmpCommunityInput, setSnmpCommunityInput] = useState("");
+  const [snmpPortDraft, setSnmpPortDraft] = useState<string | null>(null);
+  const [pingTimeoutDraft, setPingTimeoutDraft] = useState<string | null>(null);
+  const [downThresholdDraft, setDownThresholdDraft] = useState<string | null>(null);
+  const [latencyWarnDraft, setLatencyWarnDraft] = useState<string | null>(null);
+  const [cpuWarnDraft, setCpuWarnDraft] = useState<string | null>(null);
+  const [cpuCritDraft, setCpuCritDraft] = useState<string | null>(null);
+  const [memWarnDraft, setMemWarnDraft] = useState<string | null>(null);
+  const [memCritDraft, setMemCritDraft] = useState<string | null>(null);
+  const [retentionDraft, setRetentionDraft] = useState<string | null>(null);
   const [savingPoller, setSavingPoller] = useState(false);
-  const [testingPoller, setTestingPoller] = useState(false);
-  const [testResult, setTestResult] = useState<{
+
+  // Alert Notifications drafts (Email SMTP + WhatsApp)
+  const [emailEnabledDraft, setEmailEnabledDraft] = useState<boolean | null>(null);
+  const [smtpHostDraft, setSmtpHostDraft] = useState<string | null>(null);
+  const [smtpPortDraft, setSmtpPortDraft] = useState<string | null>(null);
+  const [smtpEncDraft, setSmtpEncDraft] = useState<"tls" | "ssl" | "none" | null>(null);
+  const [smtpUserDraft, setSmtpUserDraft] = useState<string | null>(null);
+  const [smtpPassInput, setSmtpPassInput] = useState("");
+  const [smtpFromAddrDraft, setSmtpFromAddrDraft] = useState<string | null>(null);
+  const [smtpFromNameDraft, setSmtpFromNameDraft] = useState<string | null>(null);
+  const [emailRecipientsDraft, setEmailRecipientsDraft] = useState<string | null>(null);
+
+  const [waEnabledDraft, setWaEnabledDraft] = useState<boolean | null>(null);
+  const [waProviderDraft, setWaProviderDraft] = useState<WhatsAppProvider | null>(null);
+  const [waUrlDraft, setWaUrlDraft] = useState<string | null>(null);
+  const [waTokenInput, setWaTokenInput] = useState("");
+  const [waTargetsDraft, setWaTargetsDraft] = useState<string | null>(null);
+  const [waSessionDraft, setWaSessionDraft] = useState<string | null>(null);
+  const [notifyRecoveryDraft, setNotifyRecoveryDraft] = useState<boolean | null>(null);
+
+  const [savingNotif, setSavingNotif] = useState(false);
+  const [testingEmail, setTestingEmail] = useState(false);
+  const [testingWa, setTestingWa] = useState(false);
+  const [notifFeedback, setNotifFeedback] = useState<{
     ok: boolean;
     message: string;
   } | null>(null);
-  const [importModalOpen, setImportModalOpen] = useState(false);
-
-  const baseUrl = baseUrlDraft ?? librenms.baseUrl;
-  const intervalMin = intervalDraft ?? librenms.syncIntervalMinutes;
-  const verifySsl = verifySslDraft ?? (librenms.verifySsl ?? true);
 
   const [auditFilter, setAuditFilter] = useState<"all" | "credentials">("all");
 
+  // Resolved values (draft overrides live settings)
+  const intervalMin = intervalDraft ?? mon.syncIntervalMinutes;
+  const snmpPort = snmpPortDraft ?? String(mon.defaultSnmpPort ?? 161);
+  const pingTimeout = pingTimeoutDraft ?? String(mon.pingTimeoutMs ?? 1500);
+  const downThreshold = downThresholdDraft ?? String(mon.downThresholdCount ?? 2);
+  const latencyWarn = latencyWarnDraft ?? String(mon.latencyWarnMs ?? 100);
+  const cpuWarn = cpuWarnDraft ?? String(mon.cpuWarnPercent ?? 80);
+  const cpuCrit = cpuCritDraft ?? String(mon.cpuCritPercent ?? 95);
+  const memWarn = memWarnDraft ?? String(mon.memWarnPercent ?? 80);
+  const memCrit = memCritDraft ?? String(mon.memCritPercent ?? 95);
+  const retentionDays = retentionDraft ?? String(mon.retentionDays ?? 30);
+
+  const emailEnabled = emailEnabledDraft ?? Boolean(mon.notifyEmailEnabled);
+  const smtpHost = smtpHostDraft ?? (mon.smtpHost ?? "");
+  const smtpPort = smtpPortDraft ?? String(mon.smtpPort ?? 587);
+  const smtpEnc = smtpEncDraft ?? (mon.smtpEncryption ?? "tls");
+  const smtpUser = smtpUserDraft ?? (mon.smtpUsername ?? "");
+  const smtpFromAddr = smtpFromAddrDraft ?? (mon.smtpFromAddress ?? "");
+  const smtpFromName = smtpFromNameDraft ?? (mon.smtpFromName ?? "Gunode Alerts");
+  const emailRecipients = emailRecipientsDraft ?? (mon.alertEmailRecipients ?? "");
+
+  const waEnabled = waEnabledDraft ?? Boolean(mon.notifyWhatsappEnabled);
+  const waProvider = waProviderDraft ?? (mon.whatsappProvider ?? "fonnte");
+  const waUrl = waUrlDraft ?? (mon.whatsappApiUrl ?? "");
+  const waTargets = waTargetsDraft ?? (mon.whatsappTargets ?? "");
+  const waSession = waSessionDraft ?? (mon.whatsappSession ?? "");
+  const notifyRecovery = notifyRecoveryDraft ?? (mon.notifyOnRecovery ?? true);
+
   const effectiveTab = useMemo(() => {
-    if (activeTab === "users" && !canViewUsers) return "sync";
-    if (activeTab === "audit" && !isAdmin) return "sync";
+    if (activeTab === "users" && !canViewUsers) return "monitoring";
+    if (activeTab === "audit" && !isAdmin) return "monitoring";
     return activeTab;
   }, [activeTab, canViewUsers, isAdmin]);
 
@@ -179,35 +234,92 @@ export default function SettingsPage() {
   const handleSavePoller = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingPoller(true);
-    setTestResult(null);
     const res = await updateLibreNmsSettings({
-      baseUrl: baseUrl.trim(),
-      apiToken: tokenInput.trim() || undefined,
       syncIntervalMinutes: intervalMin,
-      verifySsl,
-      apiTokenMasked: tokenInput.trim()
-        ? `••••••••••••${tokenInput.trim().slice(-4)}`
-        : librenms.apiTokenMasked,
+      defaultSnmpCommunity: snmpCommunityInput.trim() || undefined,
+      defaultSnmpPort: Number(snmpPort) || 161,
+      pingTimeoutMs: Number(pingTimeout) || 1500,
+      downThresholdCount: Number(downThreshold) || 2,
+      latencyWarnMs: Number(latencyWarn) || 100,
+      cpuWarnPercent: Number(cpuWarn) || 80,
+      cpuCritPercent: Number(cpuCrit) || 95,
+      memWarnPercent: Number(memWarn) || 80,
+      memCritPercent: Number(memCrit) || 95,
+      retentionDays: Number(retentionDays) || 30,
     });
     setSavingPoller(false);
     if (res.ok) {
-      setTokenInput("");
-      setBaseUrlDraft(null);
+      setSnmpCommunityInput("");
       setIntervalDraft(null);
-      setVerifySslDraft(null);
+      setSnmpPortDraft(null);
+      setPingTimeoutDraft(null);
+      setDownThresholdDraft(null);
+      setLatencyWarnDraft(null);
+      setCpuWarnDraft(null);
+      setCpuCritDraft(null);
+      setMemWarnDraft(null);
+      setMemCritDraft(null);
+      setRetentionDraft(null);
     }
   };
 
-  const handleTestPoller = async () => {
-    setTestingPoller(true);
-    setTestResult(null);
-    const res = await testLibreNmsConnection({
-      baseUrl: baseUrl.trim() || undefined,
-      apiToken: tokenInput.trim() || undefined,
-      verifySsl,
+  const handleSaveNotifications = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingNotif(true);
+    setNotifFeedback(null);
+    const res = await updateLibreNmsSettings({
+      notifyEmailEnabled: emailEnabled,
+      smtpHost: smtpHost.trim(),
+      smtpPort: Number(smtpPort) || 587,
+      smtpEncryption: smtpEnc,
+      smtpUsername: smtpUser.trim(),
+      smtpPassword: smtpPassInput.trim() || undefined,
+      smtpFromAddress: smtpFromAddr.trim(),
+      smtpFromName: smtpFromName.trim() || "Gunode Alerts",
+      alertEmailRecipients: emailRecipients.trim(),
+      notifyWhatsappEnabled: waEnabled,
+      whatsappProvider: waProvider,
+      whatsappApiUrl: waUrl.trim(),
+      whatsappApiToken: waTokenInput.trim() || undefined,
+      whatsappTargets: waTargets.trim(),
+      whatsappSession: waSession.trim(),
+      notifyOnRecovery: notifyRecovery,
     });
-    setTestingPoller(false);
-    setTestResult({ ok: res.ok, message: res.message });
+    setSavingNotif(false);
+    if (res.ok) {
+      setSmtpPassInput("");
+      setWaTokenInput("");
+      setEmailEnabledDraft(null);
+      setSmtpHostDraft(null);
+      setSmtpPortDraft(null);
+      setSmtpEncDraft(null);
+      setSmtpUserDraft(null);
+      setSmtpFromAddrDraft(null);
+      setSmtpFromNameDraft(null);
+      setEmailRecipientsDraft(null);
+      setWaEnabledDraft(null);
+      setWaProviderDraft(null);
+      setWaUrlDraft(null);
+      setWaTargetsDraft(null);
+      setWaSessionDraft(null);
+      setNotifyRecoveryDraft(null);
+    }
+  };
+
+  const handleTestEmail = async () => {
+    setTestingEmail(true);
+    setNotifFeedback(null);
+    const res = await testEmailNotification(emailRecipients.trim() || undefined);
+    setTestingEmail(false);
+    setNotifFeedback(res);
+  };
+
+  const handleTestWa = async () => {
+    setTestingWa(true);
+    setNotifFeedback(null);
+    const res = await testWhatsAppNotification(waTargets.trim() || undefined);
+    setTestingWa(false);
+    setNotifFeedback(res);
   };
 
   if (!hydrated) {
@@ -238,15 +350,28 @@ export default function SettingsPage() {
       <div className="flex flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
         <button
           type="button"
-          onClick={() => setActiveTab("sync")}
+          onClick={() => setActiveTab("monitoring")}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-            effectiveTab === "sync"
+            effectiveTab === "monitoring"
               ? "bg-indigo-600 text-white"
               : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
           }`}
         >
           <Activity className="h-4 w-4" />
-          Monitoring Sync
+          Native Monitoring
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("notifications")}
+          className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            effectiveTab === "notifications"
+              ? "bg-indigo-600 text-white"
+              : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+          }`}
+        >
+          <Bell className="h-4 w-4" />
+          Alert Channels
         </button>
 
         {canViewUsers && (
@@ -280,9 +405,10 @@ export default function SettingsPage() {
         )}
       </div>
 
-      {/* TAB 1: Monitoring Sync */}
-      {effectiveTab === "sync" && (
+      {/* TAB 1: Native Monitoring Engine */}
+      {effectiveTab === "monitoring" && (
         <div className="space-y-4">
+          {/* Active Session Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-3">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
@@ -331,64 +457,48 @@ export default function SettingsPage() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Poller API Endpoint
+                    Native Poller & SNMPv2c
                   </h2>
-                  <InfoTooltip text="Backend background scheduler polls this endpoint; API token is never exposed to the browser." />
+                  <InfoTooltip text="Built-in parallel ICMP, TCP, and SNMPv2c engine. Community strings are AES-256 encrypted." />
                 </div>
-                {librenms.lastSyncOk === false ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 ring-1 ring-red-600/20 dark:bg-red-500/15 dark:text-red-400">
-                    <AlertCircle className="h-3.5 w-3.5" />
-                    Error
-                  </span>
-                ) : librenms.connected ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-400">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Connected
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 ring-1 ring-amber-600/20 dark:bg-amber-500/15 dark:text-amber-400">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    Not Configured
-                  </span>
-                )}
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                    API Base URL
-                  </label>
-                  <span className="font-mono text-[10px] text-slate-400">
-                    /api/v0 auto-appended
-                  </span>
-                </div>
-                <input
-                  type="url"
-                  required
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrlDraft(e.target.value)}
-                  placeholder="http://10.43.11.85:8732/api/v0"
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  API Token ({librenms.apiTokenMasked})
-                </label>
-                <input
-                  type="password"
-                  value={tokenInput}
-                  onChange={(e) => setTokenInput(e.target.value)}
-                  placeholder="Paste API token (leave blank to keep existing)"
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
-                />
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-600/20 dark:bg-emerald-500/15 dark:text-emerald-400">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Native Active
+                </span>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                    Sync Interval
+                    Default SNMPv2c Community (
+                    {mon.defaultSnmpCommunityMasked ?? "public"})
+                  </label>
+                  <input
+                    type="password"
+                    value={snmpCommunityInput}
+                    onChange={(e) => setSnmpCommunityInput(e.target.value)}
+                    placeholder="Leave blank to keep existing"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Default SNMP Port
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={snmpPort}
+                    onChange={(e) => setSnmpPortDraft(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Poll Interval
                   </label>
                   <select
                     value={intervalMin}
@@ -403,78 +513,129 @@ export default function SettingsPage() {
                   </select>
                 </div>
 
-                <div className="flex items-end pb-1.5">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={verifySsl}
-                      onChange={(e) => setVerifySslDraft(e.target.checked)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                    />
-                    Verify SSL certificate
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Ping Timeout (ms)
                   </label>
+                  <input
+                    type="number"
+                    min="500"
+                    max="10000"
+                    step="100"
+                    value={pingTimeout}
+                    onChange={(e) => setPingTimeoutDraft(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
                 </div>
               </div>
 
-              {testResult && (
-                <div
-                  className={`flex items-center gap-2 rounded-xl px-3 py-2 text-xs ${
-                    testResult.ok
-                      ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300"
-                      : "bg-red-50 text-red-700 dark:bg-red-500/15 dark:text-red-300"
-                  }`}
-                >
-                  {testResult.ok ? (
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  ) : (
-                    <AlertCircle className="h-4 w-4 shrink-0" />
-                  )}
-                  <span>{testResult.message}</span>
+              <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
+                <p className="mb-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  Alert Thresholds & Retention
+                </p>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500">
+                      Down Failures
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="10"
+                      value={downThreshold}
+                      onChange={(e) => setDownThresholdDraft(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500">
+                      Latency Warn (ms)
+                    </label>
+                    <input
+                      type="number"
+                      min="10"
+                      max="5000"
+                      value={latencyWarn}
+                      onChange={(e) => setLatencyWarnDraft(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500">
+                      Retention (days)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="365"
+                      value={retentionDays}
+                      onChange={(e) => setRetentionDraft(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500">
+                      CPU Warn / Crit (%)
+                    </label>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min="10"
+                        max="99"
+                        value={cpuWarn}
+                        onChange={(e) => setCpuWarnDraft(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <input
+                        type="number"
+                        min="15"
+                        max="100"
+                        value={cpuCrit}
+                        onChange={(e) => setCpuCritDraft(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500">
+                      Mem Warn / Crit (%)
+                    </label>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min="10"
+                        max="99"
+                        value={memWarn}
+                        onChange={(e) => setMemWarnDraft(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                      <input
+                        type="number"
+                        min="15"
+                        max="100"
+                        value={memCrit}
+                        onChange={(e) => setMemCritDraft(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                      />
+                    </div>
+                  </div>
                 </div>
-              )}
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleTestPoller()}
-                    disabled={testingPoller || !canViewUsers}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <Activity
-                      className={`h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 ${
-                        testingPoller ? "animate-pulse" : ""
-                      }`}
-                    />
-                    {testingPoller ? "Testing..." : "Test Connection"}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => void triggerLibreNmsSync()}
-                    disabled={isSyncingLibreNms || !canViewUsers}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 ${
-                        isSyncingLibreNms ? "animate-spin" : ""
-                      }`}
-                    />
-                    Sync Now
-                  </button>
-
-                  {dataMode === "api" && (
-                    <button
-                      type="button"
-                      onClick={() => setImportModalOpen(true)}
-                      disabled={!canViewUsers}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
-                    >
-                      <Download className="h-3.5 w-3.5" />
-                      Import Devices
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => void triggerLibreNmsSync()}
+                  disabled={isSyncingLibreNms || !canViewUsers}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 ${
+                      isSyncingLibreNms ? "animate-spin" : ""
+                    }`}
+                  />
+                  Poll All Now
+                </button>
 
                 <button
                   type="submit"
@@ -489,38 +650,61 @@ export default function SettingsPage() {
 
             <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5 dark:border-slate-800 dark:bg-slate-900">
               <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Sync Status
+                Engine Status
               </h3>
               <dl className="divide-y divide-slate-100 text-xs dark:divide-slate-800">
                 <div className="flex justify-between gap-2 py-2.5">
-                  <dt className="shrink-0 text-slate-500">Endpoint</dt>
-                  <dd className="truncate font-mono font-medium text-slate-800 dark:text-slate-200">
-                    {(librenms.apiBaseUrl ?? librenms.baseUrl) || "—"}
+                  <dt className="text-slate-500">Engine</dt>
+                  <dd className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                    Gunode Native (ICMP / TCP / SNMPv2c)
                   </dd>
                 </div>
                 <div className="flex justify-between py-2.5">
-                  <dt className="text-slate-500">Last Sync</dt>
+                  <dt className="text-slate-500">Last Poll</dt>
                   <dd className="font-mono font-medium text-slate-800 dark:text-slate-200">
-                    {formatTimestamp(librenms.lastSyncAt)}
+                    {formatTimestamp(mon.lastSyncAt)}
                   </dd>
                 </div>
                 <div className="flex justify-between py-2.5">
                   <dt className="text-slate-500">Schedule</dt>
                   <dd className="font-semibold text-indigo-600 dark:text-indigo-400">
-                    Every {librenms.syncIntervalMinutes}m
+                    Every {mon.syncIntervalMinutes}m
                   </dd>
                 </div>
-                {librenms.lastSyncMessage && (
+                <div className="flex justify-between py-2.5">
+                  <dt className="text-slate-500">Alert Channels</dt>
+                  <dd className="flex items-center gap-1.5">
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        mon.notifyEmailEnabled
+                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400"
+                          : "bg-slate-100 text-slate-500 dark:bg-slate-800"
+                      }`}
+                    >
+                      Email {mon.notifyEmailEnabled ? "ON" : "OFF"}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        mon.notifyWhatsappEnabled
+                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400"
+                          : "bg-slate-100 text-slate-500 dark:bg-slate-800"
+                      }`}
+                    >
+                      WhatsApp {mon.notifyWhatsappEnabled ? "ON" : "OFF"}
+                    </span>
+                  </dd>
+                </div>
+                {mon.lastSyncMessage && (
                   <div className="py-2.5">
                     <dt className="text-slate-500">Last Result</dt>
                     <dd
                       className={`mt-1 text-xs font-medium ${
-                        librenms.lastSyncOk === false
+                        mon.lastSyncOk === false
                           ? "text-red-600 dark:text-red-400"
                           : "text-emerald-700 dark:text-emerald-400"
                       }`}
                     >
-                      {librenms.lastSyncMessage}
+                      {mon.lastSyncMessage}
                     </dd>
                   </div>
                 )}
@@ -530,10 +714,304 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {/* TAB 2: Users (Admin: Full CRUD, Operator: Create Only, Viewer: Hidden) */}
+      {/* TAB 2: Alert Channels (Email SMTP + WhatsApp Chat) */}
+      {effectiveTab === "notifications" && (
+        <form onSubmit={handleSaveNotifications} className="space-y-5">
+          {notifFeedback && (
+            <div
+              className={`flex items-center gap-2 rounded-2xl border px-4 py-3 text-xs font-medium ${
+                notifFeedback.ok
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                  : "border-red-200 bg-red-50 text-red-700 dark:border-red-500/30 dark:bg-red-500/15 dark:text-red-300"
+              }`}
+            >
+              {notifFeedback.ok ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              )}
+              <span>{notifFeedback.message}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            {/* Email (SMTP) Card */}
+            <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Email Alerts (SMTP)
+                  </h2>
+                  <InfoTooltip text="Send incident & recovery alerts via your SMTP server (Gmail App Password, Office 365, or private relay)." />
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={emailEnabled}
+                    onChange={(e) => setEmailEnabledDraft(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  Enabled
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    SMTP Host
+                  </label>
+                  <input
+                    type="text"
+                    value={smtpHost}
+                    onChange={(e) => setSmtpHostDraft(e.target.value)}
+                    placeholder="smtp.gmail.com"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Port
+                  </label>
+                  <input
+                    type="number"
+                    value={smtpPort}
+                    onChange={(e) => setSmtpPortDraft(e.target.value)}
+                    placeholder="587"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Encryption
+                  </label>
+                  <select
+                    value={smtpEnc}
+                    onChange={(e) =>
+                      setSmtpEncDraft(e.target.value as "tls" | "ssl" | "none")
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="tls">STARTTLS (587)</option>
+                    <option value="ssl">SSL/TLS (465)</option>
+                    <option value="none">None (25)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    SMTP Username
+                  </label>
+                  <input
+                    type="text"
+                    value={smtpUser}
+                    onChange={(e) => setSmtpUserDraft(e.target.value)}
+                    placeholder="noc@company.com"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    SMTP Password ({mon.smtpPasswordMasked ?? "Not configured"})
+                  </label>
+                  <input
+                    type="password"
+                    value={smtpPassInput}
+                    onChange={(e) => setSmtpPassInput(e.target.value)}
+                    placeholder="Leave blank to keep existing"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    From Address
+                  </label>
+                  <input
+                    type="email"
+                    value={smtpFromAddr}
+                    onChange={(e) => setSmtpFromAddrDraft(e.target.value)}
+                    placeholder="alerts@company.com"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    From Name
+                  </label>
+                  <input
+                    type="text"
+                    value={smtpFromName}
+                    onChange={(e) => setSmtpFromNameDraft(e.target.value)}
+                    placeholder="Gunode Alerts"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Recipients (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={emailRecipients}
+                    onChange={(e) => setEmailRecipientsDraft(e.target.value)}
+                    placeholder="it-ops@company.com, noc@company.com"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={testingEmail || !canViewUsers}
+                  onClick={() => void handleTestEmail()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                >
+                  <Send className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                  {testingEmail ? "Sending..." : "Send Test Email"}
+                </button>
+              </div>
+            </div>
+
+            {/* WhatsApp Chat Card */}
+            <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    WhatsApp Chat Alerts
+                  </h2>
+                  <InfoTooltip text="Supports Fonnte, Wablas, self-hosted WAHA, or any custom JSON webhook." />
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={waEnabled}
+                    onChange={(e) => setWaEnabledDraft(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  Enabled
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Provider
+                  </label>
+                  <select
+                    value={waProvider}
+                    onChange={(e) =>
+                      setWaProviderDraft(e.target.value as WhatsAppProvider)
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                  >
+                    <option value="fonnte">Fonnte</option>
+                    <option value="wablas">Wablas</option>
+                    <option value="waha">WAHA (Self-hosted)</option>
+                    <option value="custom">Custom HTTP Webhook</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Session (WAHA optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={waSession}
+                    onChange={(e) => setWaSessionDraft(e.target.value)}
+                    placeholder="default"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    API URL
+                  </label>
+                  <input
+                    type="url"
+                    value={waUrl}
+                    onChange={(e) => setWaUrlDraft(e.target.value)}
+                    placeholder={
+                      waProvider === "fonnte"
+                        ? "https://api.fonnte.com/send"
+                        : waProvider === "waha"
+                          ? "http://10.43.11.85:3001"
+                          : "https://your-gateway/api/send-message"
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    API Token ({mon.whatsappTokenMasked ?? "Not configured"})
+                  </label>
+                  <input
+                    type="password"
+                    value={waTokenInput}
+                    onChange={(e) => setWaTokenInput(e.target.value)}
+                    placeholder="Leave blank to keep existing"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    Target Numbers / Group IDs (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    value={waTargets}
+                    onChange={(e) => setWaTargetsDraft(e.target.value)}
+                    placeholder="6281234567890, 1203630xxxx@g.us"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={testingWa || !canViewUsers}
+                  onClick={() => void handleTestWa()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {testingWa ? "Sending..." : "Send Test WhatsApp"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={notifyRecovery}
+                onChange={(e) => setNotifyRecoveryDraft(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              Send recovery notification when an alert resolves
+            </label>
+
+            <button
+              type="submit"
+              disabled={!isAdmin || savingNotif}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savingNotif ? "Saving..." : "Save Alert Channels"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB 3: Users */}
       {effectiveTab === "users" && canViewUsers && <UserManagementPanel />}
 
-      {/* TAB 3: Audit Log (Admin Only) */}
+      {/* TAB 4: Audit Log (Admin Only) */}
       {effectiveTab === "audit" && isAdmin && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
@@ -632,10 +1110,6 @@ export default function SettingsPage() {
           </div>
         </div>
       )}
-      <ImportRemoteDevicesModal
-        open={importModalOpen}
-        onClose={() => setImportModalOpen(false)}
-      />
     </div>
   );
 }

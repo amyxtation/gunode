@@ -12,12 +12,14 @@ class LibreNmsAlert extends Model
     protected $fillable = [
         'device_id',
         'external_alert_id',
+        'alert_key',
         'severity',
         'rule',
         'message',
         'acknowledged',
         'acknowledged_by',
         'triggered_at',
+        'notified_at',
         'resolved_at',
     ];
 
@@ -26,6 +28,7 @@ class LibreNmsAlert extends Model
         return [
             'acknowledged' => 'boolean',
             'triggered_at' => 'datetime',
+            'notified_at' => 'datetime',
             'resolved_at' => 'datetime',
         ];
     }

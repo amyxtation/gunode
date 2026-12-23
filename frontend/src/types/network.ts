@@ -24,6 +24,10 @@ export type BandwidthType = "Broadband" | "Dedicated" | "Local Loop";
 
 export type GatewayStatus = "online" | "timeout" | "unknown";
 
+export type MonitorMode = "icmp" | "icmp_snmp" | "tcp" | "disabled";
+
+export type WhatsAppProvider = "fonnte" | "wablas" | "waha" | "custom";
+
 export interface Site {
   id: string;
   name: string;
@@ -61,6 +65,11 @@ export interface Device {
   model?: string;
   serialNumber?: string;
   primaryIp: string;
+  monitorMode?: MonitorMode;
+  snmpPort?: number;
+  tcpPort?: number | null;
+  hasCustomSnmpCommunity?: boolean;
+  consecutiveFailures?: number;
   librenmsDeviceId?: number | null;
   status: DeviceStatus;
   lastPolledAt: string;
@@ -168,14 +177,44 @@ export interface UserAccount {
 
 export interface LibreNmsSettings {
   baseUrl: string;
-  apiBaseUrl?: string;
   apiTokenMasked: string;
   syncIntervalMinutes: 1 | 2 | 5;
-  verifySsl?: boolean;
   connected: boolean;
   lastSyncAt: string;
   lastSyncOk?: boolean | null;
   lastSyncMessage?: string | null;
+  // Native Poller
+  defaultSnmpPort?: number;
+  defaultSnmpCommunityConfigured?: boolean;
+  defaultSnmpCommunityMasked?: string;
+  pingTimeoutMs?: number;
+  downThresholdCount?: number;
+  latencyWarnMs?: number;
+  cpuWarnPercent?: number;
+  cpuCritPercent?: number;
+  memWarnPercent?: number;
+  memCritPercent?: number;
+  retentionDays?: number;
+  // Email (SMTP) Alerts
+  notifyEmailEnabled?: boolean;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpEncryption?: "tls" | "ssl" | "none";
+  smtpUsername?: string;
+  smtpPasswordConfigured?: boolean;
+  smtpPasswordMasked?: string;
+  smtpFromAddress?: string;
+  smtpFromName?: string;
+  alertEmailRecipients?: string;
+  // WhatsApp Alerts
+  notifyWhatsappEnabled?: boolean;
+  whatsappProvider?: WhatsAppProvider;
+  whatsappApiUrl?: string;
+  whatsappTokenConfigured?: boolean;
+  whatsappTokenMasked?: string;
+  whatsappTargets?: string;
+  whatsappSession?: string;
+  notifyOnRecovery?: boolean;
 }
 
 export interface DeviceTelemetry {

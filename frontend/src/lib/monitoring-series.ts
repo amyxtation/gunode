@@ -1,6 +1,16 @@
 import type { Device, DeviceTelemetry } from "@/types/network";
 
-export type TimeRangeKey = "1H" | "6H" | "24H" | "7D";
+export type TimeRangeKey = "5M" | "15M" | "30M" | "1H" | "6H" | "24H" | "7D";
+
+export const TIME_RANGE_OPTIONS: TimeRangeKey[] = [
+  "5M",
+  "15M",
+  "30M",
+  "1H",
+  "6H",
+  "24H",
+  "7D",
+];
 
 export interface MetricPoint {
   label: string;
@@ -39,6 +49,9 @@ function buildTimeLabels(range: TimeRangeKey, count: number, anchorIso: string):
     : parsed;
 
   const spanMinutes: Record<TimeRangeKey, number> = {
+    "5M": 5,
+    "15M": 15,
+    "30M": 30,
     "1H": 60,
     "6H": 360,
     "24H": 1440,
@@ -56,6 +69,13 @@ function buildTimeLabels(range: TimeRangeKey, count: number, anchorIso: string):
         month: "short",
         hour: "2-digit",
         minute: "2-digit",
+      }).format(d);
+    }
+    if (range === "5M") {
+      return new Intl.DateTimeFormat("id-ID", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
       }).format(d);
     }
     return new Intl.DateTimeFormat("id-ID", {

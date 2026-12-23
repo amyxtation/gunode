@@ -356,72 +356,69 @@ class GunodeApiTest extends TestCase
             ->assertJsonPath('data.edges_json.1.targetInterface', 'Gi0/1');
     }
 
-    public function test_librenms_sync_marks_device_down_and_records_telemetry(): void
+    public function test_native_poller_polls_device_records_snapshot_and_metrics(): void
     {
         Sanctum::actingAs($this->admin);
 
-        Http::fake([
-            '*/devices' => Http::response([
-                'status' => 'ok',
-                'devices' => [
-                    [
-                        'device_id' => 102,
-                        'status' => 0,
-                        'os' => 'routeros',
-                        'uptime' => 0,
-                        'last_ping_timetaken' => null,
-                    ],
-                ],
-            ], 200),
+        // Configure routerA to loopback ICMP for deterministic fast local poll
+        $this->routerA->update([
+            'primary_ip' => '127.0.0.1',
+            'monitor_mode' => 'icmp',
+            'status' => 'down',
         ]);
 
-        $this->postJson('/api/librenms/sync')
+        $this->postJson('/api/monitoring/poll')
             ->assertOk()
             ->assertJsonPath('ok', true)
-            ->assertJsonPath('synced', 1)
-            ->assertJsonPath('down', 1);
+            ->assertJsonPath('polled', 1);
 
-        $this->assertSame('down', $this->routerA->fresh()->status);
         $this->assertSame(1, DeviceTelemetrySnapshot::where('device_id', $this->routerA->id)->count());
+
+        // Single-device probe & historical metrics endpoints
+        $this->postJson("/api/devices/{$this->routerA->id}/poll")
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('device_id', $this->routerA->id);
+
+        $this->getJson('/api/monitoring/metrics?range=1H')
+            ->assertOk()
+            ->assertJsonPath('range', '1H')
+            ->assertJsonStructure(['snapshots']);
+
+        $this->getJson("/api/monitoring/devices/{$this->routerA->id}/metrics?range=6H")
+            ->assertOk()
+            ->assertJsonCount(2, 'snapshots');
+
+        // Artisan command works cleanly
+        $this->artisan('gunode:poll')->assertExitCode(0);
     }
 
-    public function test_librenms_artisan_command_marks_device_up(): void
-    {
-        $this->routerA->update(['status' => 'down']);
-
-        Http::fake([
-            '*/devices' => Http::response([
-                'status' => 'ok',
-                'devices' => [
-                    [
-                        'device_id' => 102,
-                        'status' => 1,
-                        'os' => 'routeros',
-                        'uptime' => 90061,
-                        'last_ping_timetaken' => 1.4,
-                        'cpu_percent' => 28,
-                        'mem_percent' => 44,
-                    ],
-                ],
-            ], 200),
-        ]);
-
-        $this->artisan('librenms:sync')->assertExitCode(0);
-        $this->assertSame('up', $this->routerA->fresh()->status);
-        $this->assertSame('1d 01h 01m', $this->routerA->fresh()->uptime_text);
-    }
-
-    public function test_librenms_sync_handles_timeout_gracefully(): void
+    public function test_device_native_monitor_mode_and_encrypted_snmp_community(): void
     {
         Sanctum::actingAs($this->admin);
 
-        Http::fake(function () {
-            throw new ConnectionException('Connection timed out');
-        });
+        $res = $this->postJson('/api/devices', [
+            'site_id' => $this->siteA->id,
+            'name' => 'Arista-Core',
+            'type' => 'switch',
+            'primary_ip' => '10.43.11.3',
+            'monitor_mode' => 'icmp_snmp',
+            'snmp_community' => 'secret_ro_comm',
+            'snmp_port' => 161,
+        ])->assertCreated()
+            ->assertJsonPath('data.monitor_mode', 'icmp_snmp')
+            ->assertJsonPath('data.has_custom_snmp_community', true)
+            ->assertJsonMissing(['snmp_community_encrypted']);
 
-        $this->postJson('/api/librenms/sync')
-            ->assertStatus(502)
-            ->assertJsonPath('ok', false);
+        $devId = $res->json('data.id');
+        $dev = Device::findOrFail($devId);
+        $this->assertSame('secret_ro_comm', $dev->decryptedSnmpCommunity());
+
+        // Revert to global default community
+        $this->putJson("/api/devices/{$devId}", [
+            'clear_snmp_community' => true,
+        ])->assertOk()
+            ->assertJsonPath('data.has_custom_snmp_community', false);
     }
 
     public function test_site_provider_bandwidth_gateway_and_public_ip_crud(): void
@@ -510,110 +507,52 @@ class GunodeApiTest extends TestCase
         $this->assertSame($status, $this->siteA->fresh()->gateway_status);
     }
 
-    public function test_poller_settings_persist_encrypted_and_normalize_api_url(): void
+    public function test_native_monitoring_settings_and_whatsapp_alert_test(): void
     {
-        // Operator cannot update poller settings -> 403
+        // Operator cannot update monitoring settings -> 403
         Sanctum::actingAs($this->operator);
         $this->putJson('/api/monitoring/settings', [
-            'base_url' => 'http://10.43.11.85:8732',
-            'api_token' => 'secret_token_9999',
+            'sync_interval_minutes' => 1,
         ])->assertForbidden();
 
-        // Admin saves settings without /api/v0 suffix -> auto-normalized & token masked
+        // Admin saves encrypted SNMPv2c community, SMTP password, and WhatsApp Fonnte config
         Sanctum::actingAs($this->admin);
         $this->putJson('/api/monitoring/settings', [
-            'base_url' => 'http://10.43.11.85:8732',
-            'api_token' => 'secret_token_9999',
             'sync_interval_minutes' => 1,
-            'verify_ssl' => false,
+            'default_snmp_community' => 'wm_snmp_ro',
+            'down_threshold_count' => 2,
+            'latency_warn_ms' => 120,
+            'cpu_warn_percent' => 85,
+            'notify_email_enabled' => true,
+            'smtp_host' => 'smtp.gmail.com',
+            'smtp_port' => 587,
+            'smtp_encryption' => 'tls',
+            'smtp_username' => 'noc@gunode.local',
+            'smtp_password' => 'app_pass_secret',
+            'alert_email_recipients' => 'ops@gunode.local',
+            'notify_whatsapp_enabled' => true,
+            'whatsapp_provider' => 'fonnte',
+            'whatsapp_api_url' => 'https://api.fonnte.com/send',
+            'whatsapp_api_token' => 'fonnte_tok_9876',
+            'whatsapp_targets' => '6281234567890',
+            'notify_on_recovery' => true,
         ])->assertOk()
-            ->assertJsonPath('data.base_url', 'http://10.43.11.85:8732')
-            ->assertJsonPath('data.api_base_url', 'http://10.43.11.85:8732/api/v0')
-            ->assertJsonPath('data.configured', true)
-            ->assertJsonPath('data.api_token_masked', '••••••••••••9999')
+            ->assertJsonPath('data.engine', 'native')
             ->assertJsonPath('data.sync_interval_minutes', 1)
-            ->assertJsonPath('data.verify_ssl', false);
-
-        // Test connection hits normalized /api/v0/devices with X-Auth-Token header
-        Http::fake([
-            'http://10.43.11.85:8732/api/v0/devices' => Http::response([
-                'status' => 'ok',
-                'devices' => [
-                    ['device_id' => 55, 'ip' => '10.10.10.1', 'status' => 1],
-                ],
-            ], 200),
-        ]);
-
-        $this->postJson('/api/monitoring/test')
-            ->assertOk()
-            ->assertJsonPath('ok', true)
-            ->assertJsonPath('remote_devices', 1)
-            ->assertJsonPath('api_base_url', 'http://10.43.11.85:8732/api/v0');
-
-        Http::assertSent(fn ($req) => $req->url() === 'http://10.43.11.85:8732/api/v0/devices'
-            && $req->hasHeader('X-Auth-Token', 'secret_token_9999'));
-    }
-
-    public function test_poller_remote_devices_discovery_and_import(): void
-    {
-        Sanctum::actingAs($this->admin);
-
-        $this->putJson('/api/monitoring/settings', [
-            'base_url' => 'http://10.43.11.85:8732',
-            'api_token' => 'secret_token_import',
-        ])->assertOk();
+            ->assertJsonPath('data.default_snmp_community_configured', true)
+            ->assertJsonPath('data.smtp_password_configured', true)
+            ->assertJsonPath('data.whatsapp_token_configured', true)
+            ->assertJsonPath('data.whatsapp_provider', 'fonnte');
 
         Http::fake([
-            'http://10.43.11.85:8732/api/v0/devices' => Http::response([
-                'status' => 'ok',
-                'devices' => [
-                    [
-                        'device_id' => 102,
-                        'hostname' => '10.10.10.1',
-                        'sysName' => 'Core-Router-A',
-                        'ip' => '10.10.10.1',
-                        'os' => 'routeros',
-                        'hardware' => 'CCR2004',
-                        'type' => 'network',
-                        'status' => 1,
-                    ],
-                    [
-                        'device_id' => 205,
-                        'hostname' => '10.10.10.25',
-                        'sysName' => 'Dist-Switch-25',
-                        'ip' => '10.10.10.25',
-                        'os' => 'procurve',
-                        'hardware' => 'Aruba 2930F',
-                        'type' => 'network',
-                        'status' => 1,
-                    ],
-                ],
-            ], 200),
-            'http://10.43.11.85:8732/api/v0/*' => Http::response(['status' => 'ok'], 200),
+            'https://api.fonnte.com/send' => Http::response(['status' => true], 200),
         ]);
 
-        // Discovery shows 1 already linked (102) and 1 new (205)
-        $this->getJson('/api/monitoring/remote-devices')
+        $this->postJson('/api/monitoring/test-whatsapp')
             ->assertOk()
-            ->assertJsonPath('ok', true)
-            ->assertJsonCount(2, 'devices')
-            ->assertJsonPath('devices.0.already_linked', true)
-            ->assertJsonPath('devices.1.already_linked', false)
-            ->assertJsonPath('devices.1.type', 'switch')
-            ->assertJsonPath('devices.1.vendor', 'HPE Aruba');
+            ->assertJsonPath('ok', true);
 
-        // Import device #205 into Site A
-        $this->postJson('/api/monitoring/import', [
-            'site_id' => $this->siteA->id,
-            'remote_device_ids' => [205],
-        ])->assertOk()
-            ->assertJsonPath('ok', true)
-            ->assertJsonPath('imported', 1);
-
-        $imported = Device::where('librenms_device_id', 205)->first();
-        $this->assertNotNull($imported);
-        $this->assertSame('Dist-Switch-25', $imported->name);
-        $this->assertSame('10.10.10.25', $imported->primary_ip);
-        $this->assertSame('switch', $imported->type);
+        Http::assertSent(fn ($req) => $req->url() === 'https://api.fonnte.com/send'
+            && $req->hasHeader('Authorization', 'fonnte_tok_9876'));
     }
 }

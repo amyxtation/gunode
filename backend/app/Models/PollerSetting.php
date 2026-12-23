@@ -16,10 +16,42 @@ class PollerSetting extends Model
         'last_sync_at',
         'last_sync_ok',
         'last_sync_message',
+        // Native poller & thresholds
+        'default_snmp_community_encrypted',
+        'default_snmp_port',
+        'ping_timeout_ms',
+        'down_threshold_count',
+        'latency_warn_ms',
+        'cpu_warn_percent',
+        'cpu_crit_percent',
+        'mem_warn_percent',
+        'mem_crit_percent',
+        'retention_days',
+        // Email (SMTP) notifications
+        'notify_email_enabled',
+        'smtp_host',
+        'smtp_port',
+        'smtp_encryption',
+        'smtp_username',
+        'smtp_password_encrypted',
+        'smtp_from_address',
+        'smtp_from_name',
+        'alert_email_recipients',
+        // WhatsApp notifications
+        'notify_whatsapp_enabled',
+        'whatsapp_provider',
+        'whatsapp_api_url',
+        'whatsapp_api_token_encrypted',
+        'whatsapp_targets',
+        'whatsapp_session',
+        'notify_on_recovery',
     ];
 
     protected $hidden = [
         'api_token_encrypted',
+        'default_snmp_community_encrypted',
+        'smtp_password_encrypted',
+        'whatsapp_api_token_encrypted',
     ];
 
     protected function casts(): array
@@ -29,57 +61,137 @@ class PollerSetting extends Model
             'verify_ssl' => 'boolean',
             'last_sync_at' => 'datetime',
             'last_sync_ok' => 'boolean',
+            'default_snmp_port' => 'integer',
+            'ping_timeout_ms' => 'integer',
+            'down_threshold_count' => 'integer',
+            'latency_warn_ms' => 'integer',
+            'cpu_warn_percent' => 'integer',
+            'cpu_crit_percent' => 'integer',
+            'mem_warn_percent' => 'integer',
+            'mem_crit_percent' => 'integer',
+            'retention_days' => 'integer',
+            'notify_email_enabled' => 'boolean',
+            'smtp_port' => 'integer',
+            'notify_whatsapp_enabled' => 'boolean',
+            'notify_on_recovery' => 'boolean',
         ];
     }
 
-    public static function current(): ?self
+    public static function currentOrCreate(): self
     {
-        return self::query()->orderBy('id')->first();
+        $existing = self::query()->orderBy('id')->first();
+        if ($existing) {
+            return $existing;
+        }
+
+        return self::create([
+            'base_url' => null,
+            'sync_interval_minutes' => 1,
+            'default_snmp_port' => 161,
+            'ping_timeout_ms' => 1500,
+            'down_threshold_count' => 2,
+            'latency_warn_ms' => 100,
+            'cpu_warn_percent' => 80,
+            'cpu_crit_percent' => 95,
+            'mem_warn_percent' => 80,
+            'mem_crit_percent' => 95,
+            'retention_days' => 30,
+            'smtp_port' => 587,
+            'smtp_encryption' => 'tls',
+            'smtp_from_name' => 'Gunode Alerts',
+            'whatsapp_provider' => 'fonnte',
+            'notify_on_recovery' => true,
+        ]);
     }
 
-    public function decryptedToken(): string
+    public static function decryptField(?string $cipher): string
     {
-        if (empty($this->api_token_encrypted)) {
+        if (empty($cipher)) {
             return '';
         }
 
         try {
-            return Crypt::decryptString($this->api_token_encrypted);
+            return Crypt::decryptString($cipher);
         } catch (Throwable) {
             return '';
         }
     }
 
-    public function maskedToken(): string
+    public static function maskSecret(string $plain): string
     {
-        $plain = $this->decryptedToken();
         if ($plain === '') {
             return 'Not configured';
         }
+        $tail = strlen($plain) >= 3 ? substr($plain, -3) : $plain;
 
-        $tail = strlen($plain) >= 4 ? substr($plain, -4) : $plain;
+        return '••••••••'.$tail;
+    }
 
-        return '••••••••••••'.$tail;
+    public function decryptedSnmpCommunity(): string
+    {
+        $val = self::decryptField($this->default_snmp_community_encrypted);
+
+        return $val !== '' ? $val : 'public';
+    }
+
+    public function decryptedSmtpPassword(): string
+    {
+        return self::decryptField($this->smtp_password_encrypted);
+    }
+
+    public function decryptedWhatsappToken(): string
+    {
+        return self::decryptField($this->whatsapp_api_token_encrypted);
     }
 
     /**
-     * Ensure LibreNMS API base URL ends with /api/v0 cleanly.
+     * Safe API serialization (never leaks encrypted secrets).
+     *
+     * @return array<string, mixed>
      */
-    public static function normalizeApiBaseUrl(string $rawUrl): string
+    public function toSafeArray(): array
     {
-        $clean = rtrim(trim($rawUrl), '/');
-        if ($clean === '') {
-            return '';
-        }
+        $snmpPlain = self::decryptField($this->default_snmp_community_encrypted);
+        $smtpPass = $this->decryptedSmtpPassword();
+        $waToken = $this->decryptedWhatsappToken();
 
-        if (preg_match('#/api/v0$#i', $clean)) {
-            return $clean;
-        }
-
-        if (preg_match('#/api$#i', $clean)) {
-            return $clean.'/v0';
-        }
-
-        return $clean.'/api/v0';
+        return [
+            'engine' => 'native',
+            'sync_interval_minutes' => $this->sync_interval_minutes,
+            'default_snmp_port' => $this->default_snmp_port,
+            'default_snmp_community_configured' => $snmpPlain !== '',
+            'default_snmp_community_masked' => $snmpPlain !== '' ? self::maskSecret($snmpPlain) : 'public (default)',
+            'ping_timeout_ms' => $this->ping_timeout_ms,
+            'down_threshold_count' => $this->down_threshold_count,
+            'latency_warn_ms' => $this->latency_warn_ms,
+            'cpu_warn_percent' => $this->cpu_warn_percent,
+            'cpu_crit_percent' => $this->cpu_crit_percent,
+            'mem_warn_percent' => $this->mem_warn_percent,
+            'mem_crit_percent' => $this->mem_crit_percent,
+            'retention_days' => $this->retention_days,
+            'last_sync_at' => $this->last_sync_at?->toIso8601String(),
+            'last_sync_ok' => $this->last_sync_ok,
+            'last_sync_message' => $this->last_sync_message,
+            // Email (SMTP)
+            'notify_email_enabled' => (bool) $this->notify_email_enabled,
+            'smtp_host' => $this->smtp_host ?? '',
+            'smtp_port' => $this->smtp_port ?? 587,
+            'smtp_encryption' => $this->smtp_encryption ?? 'tls',
+            'smtp_username' => $this->smtp_username ?? '',
+            'smtp_password_configured' => $smtpPass !== '',
+            'smtp_password_masked' => self::maskSecret($smtpPass),
+            'smtp_from_address' => $this->smtp_from_address ?? '',
+            'smtp_from_name' => $this->smtp_from_name ?? 'Gunode Alerts',
+            'alert_email_recipients' => $this->alert_email_recipients ?? '',
+            // WhatsApp
+            'notify_whatsapp_enabled' => (bool) $this->notify_whatsapp_enabled,
+            'whatsapp_provider' => $this->whatsapp_provider ?? 'fonnte',
+            'whatsapp_api_url' => $this->whatsapp_api_url ?? '',
+            'whatsapp_token_configured' => $waToken !== '',
+            'whatsapp_token_masked' => self::maskSecret($waToken),
+            'whatsapp_targets' => $this->whatsapp_targets ?? '',
+            'whatsapp_session' => $this->whatsapp_session ?? '',
+            'notify_on_recovery' => (bool) $this->notify_on_recovery,
+        ];
     }
 }

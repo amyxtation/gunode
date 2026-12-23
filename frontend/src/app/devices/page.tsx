@@ -10,7 +10,12 @@ import {
   DeviceTypeIcon,
 } from "@/components/DeviceVisuals";
 import { InfoTooltip } from "@/components/InfoTooltip";
-import type { AccessType, DeviceStatus, DeviceType } from "@/types/network";
+import type {
+  AccessType,
+  DeviceStatus,
+  DeviceType,
+  MonitorMode,
+} from "@/types/network";
 
 const DEVICE_TYPES: DeviceType[] = [
   "router",
@@ -56,8 +61,12 @@ export default function DevicesPage() {
   const [devModel, setDevModel] = useState("");
   const [devSerial, setDevSerial] = useState("");
   const [devIp, setDevIp] = useState("");
-  const [devMonitorId, setDevMonitorId] = useState("");
-  const [devStatus, setDevStatus] = useState<DeviceStatus>("up");
+  const [devMonitorMode, setDevMonitorMode] =
+    useState<MonitorMode>("icmp_snmp");
+  const [devSnmpCommunity, setDevSnmpCommunity] = useState("");
+  const [devSnmpPort, setDevSnmpPort] = useState("161");
+  const [devTcpPort, setDevTcpPort] = useState("22");
+  const [devStatus, setDevStatus] = useState<DeviceStatus>("unknown");
   const [devNotes, setDevNotes] = useState("");
 
   const [showAddCred, setShowAddCred] = useState(false);
@@ -118,7 +127,14 @@ export default function DevicesPage() {
       model: devModel.trim() || undefined,
       serialNumber: devSerial.trim() || undefined,
       primaryIp: devIp.trim(),
-      librenmsDeviceId: devMonitorId ? Number(devMonitorId) : null,
+      monitorMode: devMonitorMode,
+      snmpCommunity:
+        devMonitorMode === "icmp_snmp" && devSnmpCommunity.trim()
+          ? devSnmpCommunity.trim()
+          : undefined,
+      snmpPort: devSnmpPort ? Number(devSnmpPort) : 161,
+      tcpPort:
+        devMonitorMode === "tcp" && devTcpPort ? Number(devTcpPort) : null,
       status: devStatus,
       notes: devNotes.trim() || undefined,
     });
@@ -127,7 +143,9 @@ export default function DevicesPage() {
     setDevModel("");
     setDevSerial("");
     setDevIp("");
-    setDevMonitorId("");
+    setDevSnmpCommunity("");
+    setDevSnmpPort("161");
+    setDevTcpPort("22");
     setDevNotes("");
     setShowAddDevice(false);
   };
@@ -531,16 +549,67 @@ export default function DevicesPage() {
               </div>
               <div>
                 <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                  Monitor ID
+                  Monitor Mode
                 </label>
-                <input
-                  type="number"
-                  value={devMonitorId}
-                  onChange={(e) => setDevMonitorId(e.target.value)}
-                  placeholder="101"
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
-                />
+                <select
+                  value={devMonitorMode}
+                  onChange={(e) =>
+                    setDevMonitorMode(e.target.value as MonitorMode)
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
+                >
+                  <option value="icmp_snmp">ICMP + SNMPv2c</option>
+                  <option value="icmp">ICMP Ping Only</option>
+                  <option value="tcp">TCP Port Probe</option>
+                  <option value="disabled">Disabled</option>
+                </select>
               </div>
+              {devMonitorMode === "icmp_snmp" && (
+                <>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      SNMPv2c Community (optional)
+                    </label>
+                    <input
+                      type="password"
+                      value={devSnmpCommunity}
+                      onChange={(e) => setDevSnmpCommunity(e.target.value)}
+                      placeholder="Leave blank for global default"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      SNMP Port
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="65535"
+                      value={devSnmpPort}
+                      onChange={(e) => setDevSnmpPort(e.target.value)}
+                      placeholder="161"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                    />
+                  </div>
+                </>
+              )}
+              {devMonitorMode === "tcp" && (
+                <div>
+                  <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    TCP Probe Port
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={devTcpPort}
+                    onChange={(e) => setDevTcpPort(e.target.value)}
+                    placeholder="22 / 443 / 8291"
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
+                  />
+                </div>
+              )}
               <div className="sm:col-span-2">
                 <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
                   Notes

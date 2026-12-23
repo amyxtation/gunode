@@ -4,11 +4,14 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Device;
+use App\Models\DeviceInterface;
+use App\Models\DeviceInterfaceSnapshot;
 use App\Models\DeviceTelemetrySnapshot;
 use App\Models\LibreNmsAlert;
 use App\Models\PollerSetting;
+use App\Services\AlertNotificationService;
 use App\Services\AuditLogger;
-use App\Services\LibreNmsService;
+use App\Services\NativePollerService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
@@ -16,119 +19,82 @@ use Illuminate\Validation\Rule;
 
 class MonitoringController extends Controller
 {
-    public function settings(LibreNmsService $service): JsonResponse
+    public function settings(): JsonResponse
     {
-        $cfg = $service->resolveConfig();
-        $setting = $cfg['setting'];
+        $setting = PollerSetting::currentOrCreate();
 
-        return response()->json([
-            'data' => [
-                'base_url' => $cfg['raw_base_url'],
-                'api_base_url' => $cfg['api_base_url'],
-                'configured' => $cfg['configured'],
-                'api_token_masked' => $cfg['masked_token'],
-                'sync_interval_minutes' => $cfg['sync_interval_minutes'],
-                'verify_ssl' => $cfg['verify_ssl'],
-                'last_sync_at' => $setting?->last_sync_at?->toIso8601String(),
-                'last_sync_ok' => $setting?->last_sync_ok,
-                'last_sync_message' => $setting?->last_sync_message,
-            ],
-        ]);
+        return response()->json(['data' => $setting->toSafeArray()]);
     }
 
-    public function updateSettings(Request $request, LibreNmsService $service, AuditLogger $audit): JsonResponse
+    public function updateSettings(Request $request, AuditLogger $audit): JsonResponse
     {
         $validated = $request->validate([
-            'base_url' => ['required', 'url', 'max:255'],
-            'api_token' => ['nullable', 'string', 'max:512'],
-            'sync_interval_minutes' => ['nullable', 'integer', Rule::in([1, 2, 5])],
-            'verify_ssl' => ['nullable', 'boolean'],
+            'sync_interval_minutes' => ['sometimes', 'integer', Rule::in([1, 2, 5])],
+            'default_snmp_community' => ['nullable', 'string', 'max:255'],
+            'default_snmp_port' => ['sometimes', 'integer', 'between:1,65535'],
+            'ping_timeout_ms' => ['sometimes', 'integer', 'between:500,10000'],
+            'down_threshold_count' => ['sometimes', 'integer', 'between:1,10'],
+            'latency_warn_ms' => ['sometimes', 'integer', 'between:10,5000'],
+            'cpu_warn_percent' => ['sometimes', 'integer', 'between:10,99'],
+            'cpu_crit_percent' => ['sometimes', 'integer', 'between:15,100'],
+            'mem_warn_percent' => ['sometimes', 'integer', 'between:10,99'],
+            'mem_crit_percent' => ['sometimes', 'integer', 'between:15,100'],
+            'retention_days' => ['sometimes', 'integer', 'between:1,365'],
+            // Email (SMTP)
+            'notify_email_enabled' => ['sometimes', 'boolean'],
+            'smtp_host' => ['nullable', 'string', 'max:255'],
+            'smtp_port' => ['sometimes', 'integer', 'between:1,65535'],
+            'smtp_encryption' => ['sometimes', Rule::in(['tls', 'ssl', 'none'])],
+            'smtp_username' => ['nullable', 'string', 'max:255'],
+            'smtp_password' => ['nullable', 'string', 'max:255'],
+            'smtp_from_address' => ['nullable', 'email', 'max:255'],
+            'smtp_from_name' => ['nullable', 'string', 'max:120'],
+            'alert_email_recipients' => ['nullable', 'string', 'max:1000'],
+            // WhatsApp
+            'notify_whatsapp_enabled' => ['sometimes', 'boolean'],
+            'whatsapp_provider' => ['sometimes', Rule::in(['fonnte', 'wablas', 'waha', 'custom'])],
+            'whatsapp_api_url' => ['nullable', 'url', 'max:255'],
+            'whatsapp_api_token' => ['nullable', 'string', 'max:512'],
+            'whatsapp_targets' => ['nullable', 'string', 'max:1000'],
+            'whatsapp_session' => ['nullable', 'string', 'max:100'],
+            'notify_on_recovery' => ['sometimes', 'boolean'],
         ]);
 
-        $setting = PollerSetting::current();
-        $cleanUrl = rtrim(trim($validated['base_url']), '/');
-        $payload = [
-            'base_url' => $cleanUrl,
-            'sync_interval_minutes' => $validated['sync_interval_minutes'] ?? ($setting?->sync_interval_minutes ?? 2),
-            'verify_ssl' => array_key_exists('verify_ssl', $validated)
-                ? (bool) $validated['verify_ssl']
-                : ($setting ? (bool) $setting->verify_ssl : true),
-        ];
+        $setting = PollerSetting::currentOrCreate();
 
-        if (! empty($validated['api_token']) && trim($validated['api_token']) !== '') {
-            $payload['api_token_encrypted'] = Crypt::encryptString(trim($validated['api_token']));
+        $payload = collect($validated)->except([
+            'default_snmp_community',
+            'smtp_password',
+            'whatsapp_api_token',
+        ])->all();
+
+        if (! empty($validated['default_snmp_community']) && trim($validated['default_snmp_community']) !== '') {
+            $payload['default_snmp_community_encrypted'] = Crypt::encryptString(trim($validated['default_snmp_community']));
+        }
+        if (! empty($validated['smtp_password']) && trim($validated['smtp_password']) !== '') {
+            $payload['smtp_password_encrypted'] = Crypt::encryptString(trim($validated['smtp_password']));
+        }
+        if (! empty($validated['whatsapp_api_token']) && trim($validated['whatsapp_api_token']) !== '') {
+            $payload['whatsapp_api_token_encrypted'] = Crypt::encryptString(trim($validated['whatsapp_api_token']));
         }
 
-        if ($setting) {
-            $setting->update($payload);
-        } else {
-            $setting = PollerSetting::create($payload);
-        }
+        $setting->update($payload);
 
         $audit->record(
             $request->user(),
             'librenms_sync',
             'System',
             $setting->id,
-            "Updated monitoring poller endpoint ({$cleanUrl})",
+            'Updated native monitoring & alert notification settings',
             $request
         );
 
-        return $this->settings($service);
+        return response()->json(['data' => $setting->fresh()->toSafeArray()]);
     }
 
-    public function testConnection(Request $request, LibreNmsService $service): JsonResponse
+    public function pollAll(Request $request, NativePollerService $poller, AuditLogger $audit): JsonResponse
     {
-        $validated = $request->validate([
-            'base_url' => ['nullable', 'url', 'max:255'],
-            'api_token' => ['nullable', 'string', 'max:512'],
-            'verify_ssl' => ['nullable', 'boolean'],
-        ]);
-
-        $result = $service->testConnection(
-            $validated['base_url'] ?? null,
-            $validated['api_token'] ?? null,
-            array_key_exists('verify_ssl', $validated) ? (bool) $validated['verify_ssl'] : null,
-        );
-
-        return response()->json($result, $result['ok'] ? 200 : 502);
-    }
-
-    public function remoteDevices(LibreNmsService $service): JsonResponse
-    {
-        $result = $service->listRemoteDevices();
-
-        return response()->json($result, $result['ok'] ? 200 : 502);
-    }
-
-    public function importDevices(Request $request, LibreNmsService $service, AuditLogger $audit): JsonResponse
-    {
-        $validated = $request->validate([
-            'site_id' => ['required', 'integer', 'exists:sites,id'],
-            'remote_device_ids' => ['required', 'array', 'min:1'],
-            'remote_device_ids.*' => ['integer'],
-        ]);
-
-        $result = $service->importRemoteDevices(
-            (int) $validated['site_id'],
-            $validated['remote_device_ids']
-        );
-
-        $audit->record(
-            $request->user(),
-            'librenms_sync',
-            'System',
-            (int) $validated['site_id'],
-            $result['message'],
-            $request
-        );
-
-        return response()->json($result, $result['ok'] ? 200 : 502);
-    }
-
-    public function sync(Request $request, LibreNmsService $service, AuditLogger $audit): JsonResponse
-    {
-        $result = $service->syncDevices();
+        $result = $poller->pollAll();
 
         $audit->record(
             $request->user(),
@@ -142,11 +108,44 @@ class MonitoringController extends Controller
         return response()->json($result, $result['ok'] ? 200 : 502);
     }
 
-    public function overview(Request $request, LibreNmsService $service): JsonResponse
+    public function pollDevice(Request $request, Device $device, NativePollerService $poller): JsonResponse
+    {
+        $result = $poller->pollSingleDevice($device);
+
+        return response()->json($result, $result['ok'] ? 200 : 422);
+    }
+
+    public function testEmail(Request $request, AlertNotificationService $notifier): JsonResponse
+    {
+        $validated = $request->validate([
+            'recipient' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $settings = PollerSetting::currentOrCreate();
+        $result = $notifier->sendTestEmail($settings, $validated['recipient'] ?? null);
+
+        return response()->json($result, $result['ok'] ? 200 : 422);
+    }
+
+    public function testWhatsApp(Request $request, AlertNotificationService $notifier): JsonResponse
+    {
+        $validated = $request->validate([
+            'target' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $settings = PollerSetting::currentOrCreate();
+        $result = $notifier->sendTestWhatsApp($settings, $validated['target'] ?? null);
+
+        return response()->json($result, $result['ok'] ? 200 : 422);
+    }
+
+    public function overview(Request $request): JsonResponse
     {
         $siteId = $request->query('site_id');
 
-        $deviceQuery = Device::with(['site:id,name,code', 'latestTelemetry'])->orderBy('site_id')->orderBy('name');
+        $deviceQuery = Device::with(['site:id,name,code', 'latestTelemetry'])
+            ->orderBy('site_id')
+            ->orderBy('name');
         if ($siteId !== null && $siteId !== '' && $siteId !== 'all') {
             $deviceQuery->where('site_id', $siteId);
         }
@@ -160,40 +159,104 @@ class MonitoringController extends Controller
             $alertsQuery->whereHas('device', fn ($q) => $q->where('site_id', $siteId));
         }
 
-        $cfg = $service->resolveConfig();
-        $setting = $cfg['setting'];
+        $setting = PollerSetting::currentOrCreate();
 
         return response()->json([
-            'librenms' => [
-                'base_url' => $cfg['raw_base_url'],
-                'api_base_url' => $cfg['api_base_url'],
-                'configured' => $cfg['configured'],
-                'api_token_masked' => $cfg['masked_token'],
-                'sync_interval_minutes' => $cfg['sync_interval_minutes'],
-                'verify_ssl' => $cfg['verify_ssl'],
-                'last_sync_at' => $setting?->last_sync_at?->toIso8601String(),
-                'last_sync_ok' => $setting?->last_sync_ok,
-                'last_sync_message' => $setting?->last_sync_message,
-            ],
+            'settings' => $setting->toSafeArray(),
             'devices' => $devices,
             'alerts' => $alertsQuery->get(),
+        ]);
+    }
+
+    /**
+     * Aggregated real historical telemetry time-series across all devices (or one site).
+     */
+    public function aggregateMetrics(Request $request): JsonResponse
+    {
+        $range = strtoupper((string) $request->query('range', '6H'));
+        $siteId = $request->query('site_id');
+        $since = $this->rangeStart($range);
+
+        $query = DeviceTelemetrySnapshot::query()
+            ->where('polled_at', '>=', $since)
+            ->orderBy('polled_at');
+
+        if ($siteId !== null && $siteId !== '' && $siteId !== 'all') {
+            $deviceIds = Device::where('site_id', $siteId)->pluck('id');
+            $query->whereIn('device_id', $deviceIds);
+        }
+
+        $rows = $query->limit(2000)->get();
+
+        // Bucket granularity matched to selected timeline window
+        $bucketSec = match ($range) {
+            '5M' => 15,
+            '15M' => 30,
+            '30M' => 60,
+            '1H' => 60,
+            '6H' => 120,
+            '24H' => 600,
+            '7D' => 3600,
+            default => 120,
+        };
+
+        $buckets = [];
+        foreach ($rows as $row) {
+            $ts = $row->polled_at->getTimestamp();
+            $key = (int) (floor($ts / $bucketSec) * $bucketSec);
+            if (! isset($buckets[$key])) {
+                $buckets[$key] = [
+                    'ts' => $key,
+                    'ping_sum' => 0.0,
+                    'ping_cnt' => 0,
+                    'cpu_sum' => 0.0,
+                    'mem_sum' => 0.0,
+                    'snmp_cnt' => 0,
+                    'in_sum' => 0.0,
+                    'out_sum' => 0.0,
+                ];
+            }
+            if ($row->ping_ms !== null) {
+                $buckets[$key]['ping_sum'] += (float) $row->ping_ms;
+                $buckets[$key]['ping_cnt']++;
+            }
+            if ($row->snmp_status === 'ok') {
+                $buckets[$key]['cpu_sum'] += (float) $row->cpu_percent;
+                $buckets[$key]['mem_sum'] += (float) $row->mem_percent;
+                $buckets[$key]['snmp_cnt']++;
+            }
+            $buckets[$key]['in_sum'] += (float) $row->traffic_in_mbps;
+            $buckets[$key]['out_sum'] += (float) $row->traffic_out_mbps;
+        }
+
+        ksort($buckets);
+        $series = [];
+        foreach ($buckets as $b) {
+            $series[] = [
+                'polled_at' => date(DATE_ATOM, $b['ts']),
+                'ping_ms' => $b['ping_cnt'] > 0 ? round($b['ping_sum'] / $b['ping_cnt'], 2) : 0,
+                'cpu_percent' => $b['snmp_cnt'] > 0 ? (int) round($b['cpu_sum'] / $b['snmp_cnt']) : 0,
+                'mem_percent' => $b['snmp_cnt'] > 0 ? (int) round($b['mem_sum'] / $b['snmp_cnt']) : 0,
+                'traffic_in_mbps' => round($b['in_sum'], 2),
+                'traffic_out_mbps' => round($b['out_sum'], 2),
+            ];
+        }
+
+        return response()->json([
+            'range' => $range,
+            'snapshots' => array_slice($series, -120),
         ]);
     }
 
     public function deviceMetrics(Request $request, Device $device): JsonResponse
     {
         $range = strtoupper((string) $request->query('range', '6H'));
-        $since = match ($range) {
-            '1H' => now()->subHour(),
-            '24H' => now()->subDay(),
-            '7D' => now()->subDays(7),
-            default => now()->subHours(6),
-        };
+        $since = $this->rangeStart($range);
 
         $snapshots = DeviceTelemetrySnapshot::where('device_id', $device->id)
             ->where('polled_at', '>=', $since)
             ->orderBy('polled_at')
-            ->limit(240)
+            ->limit(360)
             ->get();
 
         return response()->json([
@@ -201,6 +264,59 @@ class MonitoringController extends Controller
             'range' => $range,
             'snapshots' => $snapshots,
         ]);
+    }
+
+    /**
+     * List all SNMP auto-discovered interfaces and their live traffic counters for a device.
+     */
+    public function deviceInterfaces(Device $device): JsonResponse
+    {
+        $interfaces = DeviceInterface::where('device_id', $device->id)
+            ->orderByRaw("CASE WHEN oper_status = 'up' THEN 0 ELSE 1 END")
+            ->orderBy('if_index')
+            ->get();
+
+        return response()->json([
+            'device_id' => $device->id,
+            'interfaces' => $interfaces,
+        ]);
+    }
+
+    /**
+     * Historical traffic time-series for one specific SNMP interface on a device.
+     */
+    public function interfaceMetrics(Request $request, Device $device, int $ifIndex): JsonResponse
+    {
+        $range = strtoupper((string) $request->query('range', '6H'));
+        $since = $this->rangeStart($range);
+
+        $iface = DeviceInterface::where('device_id', $device->id)
+            ->where('if_index', $ifIndex)
+            ->first();
+
+        $snapshots = DeviceInterfaceSnapshot::where('device_id', $device->id)
+            ->where('if_index', $ifIndex)
+            ->where('polled_at', '>=', $since)
+            ->orderBy('polled_at')
+            ->limit(360)
+            ->get();
+
+        return response()->json([
+            'device_id' => $device->id,
+            'interface' => $iface,
+            'range' => $range,
+            'snapshots' => $snapshots,
+        ]);
+    }
+
+    /**
+     * Lightweight 1-second live ping endpoint (does not write DB snapshots).
+     */
+    public function livePing(Device $device, NativePollerService $poller): JsonResponse
+    {
+        $result = $poller->livePingDevice($device);
+
+        return response()->json($result, $result['ok'] ? 200 : 422);
     }
 
     public function acknowledgeAlert(Request $request, LibreNmsAlert $alert): JsonResponse
@@ -211,5 +327,18 @@ class MonitoringController extends Controller
         ]);
 
         return response()->json(['data' => $alert->fresh()]);
+    }
+
+    private function rangeStart(string $range): \Illuminate\Support\Carbon
+    {
+        return match ($range) {
+            '5M' => now()->subMinutes(5),
+            '15M' => now()->subMinutes(15),
+            '30M' => now()->subMinutes(30),
+            '1H' => now()->subHour(),
+            '24H' => now()->subDay(),
+            '7D' => now()->subDays(7),
+            default => now()->subHours(6),
+        };
     }
 }

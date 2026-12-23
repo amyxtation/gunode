@@ -7,6 +7,7 @@ use App\Models\Device;
 use App\Services\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Validation\Rule;
 
 class DeviceController extends Controller
@@ -45,7 +46,7 @@ class DeviceController extends Controller
         $device->load([
             'site:id,name,code',
             'ipAddresses.subnet:id,name,cidr',
-            'credentials', // password_encrypted is hidden on Credential model
+            'credentials',
             'latestTelemetry',
         ]);
 
@@ -62,15 +63,29 @@ class DeviceController extends Controller
             'model' => ['nullable', 'string', 'max:150'],
             'serial_number' => ['nullable', 'string', 'max:150'],
             'primary_ip' => ['nullable', 'ipv4'],
-            'librenms_device_id' => ['nullable', 'integer', 'unique:devices,librenms_device_id'],
+            'monitor_mode' => ['nullable', Rule::in(['icmp', 'icmp_snmp', 'tcp', 'disabled'])],
+            'snmp_community' => ['nullable', 'string', 'max:255'],
+            'snmp_port' => ['nullable', 'integer', 'between:1,65535'],
+            'tcp_port' => ['nullable', 'integer', 'between:1,65535'],
             'status' => ['nullable', Rule::in(['up', 'down', 'unknown'])],
             'notes' => ['nullable', 'string'],
         ]);
 
-        $validated['status'] = $validated['status'] ?? 'unknown';
-        $validated['last_polled_at'] = now();
+        $payload = collect($validated)->except(['snmp_community'])->all();
+        $payload['status'] = $payload['status'] ?? 'unknown';
+        $payload['monitor_mode'] = $payload['monitor_mode'] ?? (
+            in_array($payload['type'], ['router', 'switch', 'firewall', 'nas', 'ap'], true)
+                ? 'icmp_snmp'
+                : 'icmp'
+        );
+        $payload['snmp_port'] = $payload['snmp_port'] ?? 161;
+        $payload['last_polled_at'] = now();
 
-        $device = Device::create($validated);
+        if (! empty($validated['snmp_community']) && trim($validated['snmp_community']) !== '') {
+            $payload['snmp_community_encrypted'] = Crypt::encryptString(trim($validated['snmp_community']));
+        }
+
+        $device = Device::create($payload);
 
         $audit->record(
             $request->user(),
@@ -94,17 +109,25 @@ class DeviceController extends Controller
             'model' => ['nullable', 'string', 'max:150'],
             'serial_number' => ['nullable', 'string', 'max:150'],
             'primary_ip' => ['nullable', 'ipv4'],
-            'librenms_device_id' => [
-                'nullable',
-                'integer',
-                Rule::unique('devices', 'librenms_device_id')->ignore($device->id),
-            ],
+            'monitor_mode' => ['sometimes', Rule::in(['icmp', 'icmp_snmp', 'tcp', 'disabled'])],
+            'snmp_community' => ['nullable', 'string', 'max:255'],
+            'clear_snmp_community' => ['sometimes', 'boolean'],
+            'snmp_port' => ['sometimes', 'integer', 'between:1,65535'],
+            'tcp_port' => ['nullable', 'integer', 'between:1,65535'],
             'status' => ['sometimes', Rule::in(['up', 'down', 'unknown'])],
             'uptime_text' => ['nullable', 'string', 'max:100'],
             'notes' => ['nullable', 'string'],
         ]);
 
-        $device->update($validated);
+        $payload = collect($validated)->except(['snmp_community', 'clear_snmp_community'])->all();
+
+        if (! empty($validated['clear_snmp_community'])) {
+            $payload['snmp_community_encrypted'] = null;
+        } elseif (! empty($validated['snmp_community']) && trim($validated['snmp_community']) !== '') {
+            $payload['snmp_community_encrypted'] = Crypt::encryptString(trim($validated['snmp_community']));
+        }
+
+        $device->update($payload);
 
         $audit->record(
             $request->user(),
@@ -126,6 +149,6 @@ class DeviceController extends Controller
 
         $audit->record($request->user(), 'delete_device', 'Device', $id, $label, $request);
 
-        return response()->json(['message' => 'Perangkat berhasil dihapus.']);
+        return response()->json(['message' => 'Device deleted successfully.']);
     }
 }

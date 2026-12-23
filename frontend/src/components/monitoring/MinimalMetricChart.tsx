@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useId, useMemo, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { MetricPoint } from "@/lib/monitoring-series";
 
 interface SeriesConfig {
@@ -17,6 +17,7 @@ interface MinimalMetricChartProps {
   secondary?: SeriesConfig;
   fixedMax?: number;
   downNotice?: string | null;
+  embedded?: boolean;
 }
 
 function buildSmoothPath(points: { x: number; y: number }[]): string {
@@ -41,13 +42,33 @@ export function MinimalMetricChart({
   secondary,
   fixedMax,
   downNotice,
+  embedded = false,
 }: MinimalMetricChartProps) {
   const uid = useId().replace(/:/g, "");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const [measuredWidth, setMeasuredWidth] = useState<number>(460);
 
-  const width = 460;
+  useEffect(() => {
+    const el = chartContainerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const next = Math.round(entry.contentRect.width);
+      if (next > 0) {
+        setMeasuredWidth((prev) => (prev === next ? prev : next));
+      }
+    });
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const width = Math.max(200, measuredWidth);
   const height = 156;
-  const padX = 6;
+  const padX = 2;
   const padTop = 14;
   const padBottom = 18;
   const chartW = width - padX * 2;
@@ -123,7 +144,13 @@ export function MinimalMetricChart({
   };
 
   return (
-    <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700">
+    <div
+      className={
+        embedded
+          ? "flex flex-1 flex-col"
+          : "flex flex-col rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+      }
+    >
       {/* Header */}
       <div className="flex items-start justify-between gap-2">
         <div>
@@ -174,14 +201,16 @@ export function MinimalMetricChart({
       </div>
 
       {/* SVG Graph */}
-      <div className="relative mt-3">
+      <div ref={chartContainerRef} className="relative mt-3 w-full">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="h-36 w-full overflow-visible select-none"
+          width="100%"
+          height={height}
+          className="block w-full overflow-visible select-none"
           onMouseLeave={() => setHoverIdx(null)}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
-            const relX = ((e.clientX - rect.left) / rect.width) * width;
+            const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * width;
             const ratio = Math.min(
               1,
               Math.max(0, (relX - padX) / Math.max(1, chartW))
@@ -322,7 +351,7 @@ export function MinimalMetricChart({
           <div
             className="pointer-events-none absolute top-0 rounded-lg border border-slate-200 bg-white/95 px-2 py-1 font-mono text-[10px] font-semibold text-slate-700 shadow-sm backdrop-blur dark:border-slate-700 dark:bg-slate-800/95 dark:text-slate-200"
             style={{
-              left: `${Math.min(72, Math.max(4, (activeCoord1.x / width) * 100 - 10))}%`,
+              left: `${Math.min(Math.max(0, width - 76), Math.max(0, activeCoord1.x - 32))}px`,
             }}
           >
             {activePoint.label}

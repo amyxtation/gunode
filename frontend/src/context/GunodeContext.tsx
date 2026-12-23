@@ -40,6 +40,7 @@ import type {
   IpStatus,
   LibreNmsAlert,
   LibreNmsSettings,
+  MonitorMode,
   Site,
   Subnet,
   ToastItem,
@@ -48,6 +49,7 @@ import type {
   TopologyNodeRecord,
   UserAccount,
   UserRole,
+  WhatsAppProvider,
 } from "@/types/network";
 
 const STORAGE_KEY = "gunode_state_v1";
@@ -127,6 +129,11 @@ interface RawDevice {
   model?: string | null;
   serial_number?: string | null;
   primary_ip?: string | null;
+  monitor_mode?: MonitorMode | null;
+  snmp_port?: number | null;
+  tcp_port?: number | null;
+  has_custom_snmp_community?: boolean;
+  consecutive_failures?: number | null;
   librenms_device_id?: number | null;
   status: DeviceStatus;
   last_polled_at?: string | null;
@@ -271,6 +278,11 @@ function mapDevice(r: RawDevice): Device {
     model: r.model ?? undefined,
     serialNumber: r.serial_number ?? undefined,
     primaryIp: stripHostCidr(r.primary_ip),
+    monitorMode: r.monitor_mode ?? "icmp",
+    snmpPort: r.snmp_port ?? 161,
+    tcpPort: r.tcp_port ?? null,
+    hasCustomSnmpCommunity: Boolean(r.has_custom_snmp_community),
+    consecutiveFailures: r.consecutive_failures ?? 0,
     librenmsDeviceId: r.librenms_device_id ?? null,
     status: r.status,
     lastPolledAt: r.last_polled_at ?? new Date().toISOString(),
@@ -492,9 +504,17 @@ interface GunodeContextValue {
 
   // Device CRUD
   addDevice: (
-    input: Omit<Device, "id" | "lastPolledAt" | "uptimeText">
+    input: Omit<Device, "id" | "lastPolledAt" | "uptimeText"> & {
+      snmpCommunity?: string;
+    }
   ) => Promise<Device | null>;
-  updateDevice: (id: string, patch: Partial<Device>) => Promise<void>;
+  updateDevice: (
+    id: string,
+    patch: Partial<Device> & {
+      snmpCommunity?: string;
+      clearSnmpCommunity?: boolean;
+    }
+  ) => Promise<void>;
   deleteDevice: (id: string) => Promise<boolean>;
 
   // Subnet & IPAM
@@ -539,25 +559,49 @@ interface GunodeContextValue {
   ) => Promise<boolean>;
   deleteTopology: (id: string) => Promise<void>;
 
-  // LibreNMS & Users
+  // Native Monitoring Engine & Alert Notifications
   updateLibreNmsSettings: (patch: {
-    baseUrl?: string;
-    apiToken?: string;
-    apiTokenMasked?: string;
     syncIntervalMinutes?: 1 | 2 | 5;
-    verifySsl?: boolean;
+    defaultSnmpCommunity?: string;
+    defaultSnmpPort?: number;
+    pingTimeoutMs?: number;
+    downThresholdCount?: number;
+    latencyWarnMs?: number;
+    cpuWarnPercent?: number;
+    cpuCritPercent?: number;
+    memWarnPercent?: number;
+    memCritPercent?: number;
+    retentionDays?: number;
+    notifyEmailEnabled?: boolean;
+    smtpHost?: string;
+    smtpPort?: number;
+    smtpEncryption?: "tls" | "ssl" | "none";
+    smtpUsername?: string;
+    smtpPassword?: string;
+    smtpFromAddress?: string;
+    smtpFromName?: string;
+    alertEmailRecipients?: string;
+    notifyWhatsappEnabled?: boolean;
+    whatsappProvider?: WhatsAppProvider;
+    whatsappApiUrl?: string;
+    whatsappApiToken?: string;
+    whatsappTargets?: string;
+    whatsappSession?: string;
+    notifyOnRecovery?: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
-  testLibreNmsConnection: (input?: {
-    baseUrl?: string;
-    apiToken?: string;
-    verifySsl?: boolean;
-  }) => Promise<{
+  triggerLibreNmsSync: (options?: { silent?: boolean }) => Promise<void>;
+  pollSingleDevice: (deviceId: string) => Promise<{
     ok: boolean;
     message: string;
-    remoteDevices?: number;
-    apiBaseUrl?: string;
   }>;
-  triggerLibreNmsSync: () => Promise<void>;
+  testEmailNotification: (recipient?: string) => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
+  testWhatsAppNotification: (target?: string) => Promise<{
+    ok: boolean;
+    message: string;
+  }>;
   isSyncingLibreNms: boolean;
   acknowledgeLibreNmsAlert: (alertId: string) => Promise<void>;
   linkDeviceLibreNmsId: (
@@ -690,17 +734,7 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
         apiRequest<{ data: RawCredential[] }>("/credentials"),
         apiRequest<{ data: RawTopology[] }>("/topologies"),
         apiRequest<{
-          librenms: {
-            base_url: string;
-            api_base_url?: string;
-            configured: boolean;
-            api_token_masked?: string;
-            sync_interval_minutes?: number;
-            verify_ssl?: boolean;
-            last_sync_at?: string | null;
-            last_sync_ok?: boolean | null;
-            last_sync_message?: string | null;
-          };
+          settings: Record<string, unknown>;
           devices: RawDevice[];
           alerts: RawAlert[];
         }>("/monitoring/overview"),
@@ -744,23 +778,84 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
         activeUserId: me.id,
         librenms: {
           ...prev.librenms,
-          baseUrl: monRes.librenms?.base_url || prev.librenms.baseUrl,
-          apiBaseUrl: monRes.librenms?.api_base_url || undefined,
-          apiTokenMasked:
-            monRes.librenms?.api_token_masked ??
-            (monRes.librenms?.configured ? "••••••••••••" : "Not configured"),
-          syncIntervalMinutes:
-            monRes.librenms?.sync_interval_minutes === 1 ||
-            monRes.librenms?.sync_interval_minutes === 5
-              ? monRes.librenms.sync_interval_minutes
-              : 2,
-          verifySsl: monRes.librenms?.verify_ssl ?? true,
-          connected: Boolean(
-            monRes.librenms?.configured && monRes.librenms?.last_sync_ok !== false
+          baseUrl: "Gunode Native Engine",
+          apiTokenMasked: String(
+            monRes.settings?.default_snmp_community_masked ?? "public (default)"
           ),
-          lastSyncAt: monRes.librenms?.last_sync_at ?? "",
-          lastSyncOk: monRes.librenms?.last_sync_ok ?? null,
-          lastSyncMessage: monRes.librenms?.last_sync_message ?? null,
+          syncIntervalMinutes:
+            monRes.settings?.sync_interval_minutes === 1 ||
+            monRes.settings?.sync_interval_minutes === 5
+              ? (monRes.settings.sync_interval_minutes as 1 | 5)
+              : 2,
+          connected: true,
+          lastSyncAt:
+            typeof monRes.settings?.last_sync_at === "string"
+              ? monRes.settings.last_sync_at
+              : "",
+          lastSyncOk:
+            typeof monRes.settings?.last_sync_ok === "boolean"
+              ? monRes.settings.last_sync_ok
+              : null,
+          lastSyncMessage:
+            typeof monRes.settings?.last_sync_message === "string"
+              ? monRes.settings.last_sync_message
+              : null,
+          defaultSnmpPort: Number(monRes.settings?.default_snmp_port ?? 161),
+          defaultSnmpCommunityConfigured: Boolean(
+            monRes.settings?.default_snmp_community_configured
+          ),
+          defaultSnmpCommunityMasked: String(
+            monRes.settings?.default_snmp_community_masked ?? "public (default)"
+          ),
+          pingTimeoutMs: Number(monRes.settings?.ping_timeout_ms ?? 1500),
+          downThresholdCount: Number(
+            monRes.settings?.down_threshold_count ?? 2
+          ),
+          latencyWarnMs: Number(monRes.settings?.latency_warn_ms ?? 100),
+          cpuWarnPercent: Number(monRes.settings?.cpu_warn_percent ?? 80),
+          cpuCritPercent: Number(monRes.settings?.cpu_crit_percent ?? 95),
+          memWarnPercent: Number(monRes.settings?.mem_warn_percent ?? 80),
+          memCritPercent: Number(monRes.settings?.mem_crit_percent ?? 95),
+          retentionDays: Number(monRes.settings?.retention_days ?? 30),
+          notifyEmailEnabled: Boolean(monRes.settings?.notify_email_enabled),
+          smtpHost: String(monRes.settings?.smtp_host ?? ""),
+          smtpPort: Number(monRes.settings?.smtp_port ?? 587),
+          smtpEncryption:
+            monRes.settings?.smtp_encryption === "ssl" ||
+            monRes.settings?.smtp_encryption === "none"
+              ? (monRes.settings.smtp_encryption as "ssl" | "none")
+              : "tls",
+          smtpUsername: String(monRes.settings?.smtp_username ?? ""),
+          smtpPasswordConfigured: Boolean(
+            monRes.settings?.smtp_password_configured
+          ),
+          smtpPasswordMasked: String(
+            monRes.settings?.smtp_password_masked ?? "Not configured"
+          ),
+          smtpFromAddress: String(monRes.settings?.smtp_from_address ?? ""),
+          smtpFromName: String(
+            monRes.settings?.smtp_from_name ?? "Gunode Alerts"
+          ),
+          alertEmailRecipients: String(
+            monRes.settings?.alert_email_recipients ?? ""
+          ),
+          notifyWhatsappEnabled: Boolean(
+            monRes.settings?.notify_whatsapp_enabled
+          ),
+          whatsappProvider: (monRes.settings?.whatsapp_provider as WhatsAppProvider) ?? "fonnte",
+          whatsappApiUrl: String(monRes.settings?.whatsapp_api_url ?? ""),
+          whatsappTokenConfigured: Boolean(
+            monRes.settings?.whatsapp_token_configured
+          ),
+          whatsappTokenMasked: String(
+            monRes.settings?.whatsapp_token_masked ?? "Not configured"
+          ),
+          whatsappTargets: String(monRes.settings?.whatsapp_targets ?? ""),
+          whatsappSession: String(monRes.settings?.whatsapp_session ?? ""),
+          notifyOnRecovery:
+            monRes.settings?.notify_on_recovery !== undefined
+              ? Boolean(monRes.settings.notify_on_recovery)
+              : true,
         },
       }));
     } catch (err) {
@@ -1310,7 +1405,9 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
   // ===========================================================================
   const addDevice = useCallback(
     async (
-      input: Omit<Device, "id" | "lastPolledAt" | "uptimeText">
+      input: Omit<Device, "id" | "lastPolledAt" | "uptimeText"> & {
+        snmpCommunity?: string;
+      }
     ): Promise<Device | null> => {
       if (dataMode === "api") {
         try {
@@ -1324,7 +1421,10 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
               model: input.model,
               serial_number: input.serialNumber,
               primary_ip: input.primaryIp,
-              librenms_device_id: input.librenmsDeviceId,
+              monitor_mode: input.monitorMode ?? "icmp",
+              snmp_community: input.snmpCommunity || undefined,
+              snmp_port: input.snmpPort ?? 161,
+              tcp_port: input.tcpPort ?? null,
               status: input.status,
               notes: input.notes,
             },
@@ -1366,7 +1466,13 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateDevice = useCallback(
-    async (id: string, patch: Partial<Device>): Promise<void> => {
+    async (
+      id: string,
+      patch: Partial<Device> & {
+        snmpCommunity?: string;
+        clearSnmpCommunity?: boolean;
+      }
+    ): Promise<void> => {
       if (dataMode === "api") {
         try {
           await apiRequest(`/devices/${id}`, {
@@ -1379,9 +1485,11 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
               ...(patch.model !== undefined ? { model: patch.model } : {}),
               ...(patch.serialNumber !== undefined ? { serial_number: patch.serialNumber } : {}),
               ...(patch.primaryIp !== undefined ? { primary_ip: patch.primaryIp } : {}),
-              ...(patch.librenmsDeviceId !== undefined
-                ? { librenms_device_id: patch.librenmsDeviceId }
-                : {}),
+              ...(patch.monitorMode !== undefined ? { monitor_mode: patch.monitorMode } : {}),
+              ...(patch.snmpPort !== undefined ? { snmp_port: patch.snmpPort } : {}),
+              ...(patch.tcpPort !== undefined ? { tcp_port: patch.tcpPort } : {}),
+              ...(patch.snmpCommunity ? { snmp_community: patch.snmpCommunity } : {}),
+              ...(patch.clearSnmpCommunity ? { clear_snmp_community: true } : {}),
               ...(patch.status !== undefined ? { status: patch.status } : {}),
               ...(patch.uptimeText !== undefined ? { uptime_text: patch.uptimeText } : {}),
               ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
@@ -2140,64 +2248,131 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
   );
 
   // ===========================================================================
-  // LibreNMS & Users
+  // Native Monitoring Engine & Alert Notifications
   // ===========================================================================
   const updateLibreNmsSettings = useCallback(
     async (patch: {
-      baseUrl?: string;
-      apiToken?: string;
-      apiTokenMasked?: string;
       syncIntervalMinutes?: 1 | 2 | 5;
-      verifySsl?: boolean;
+      defaultSnmpCommunity?: string;
+      defaultSnmpPort?: number;
+      pingTimeoutMs?: number;
+      downThresholdCount?: number;
+      latencyWarnMs?: number;
+      cpuWarnPercent?: number;
+      cpuCritPercent?: number;
+      memWarnPercent?: number;
+      memCritPercent?: number;
+      retentionDays?: number;
+      notifyEmailEnabled?: boolean;
+      smtpHost?: string;
+      smtpPort?: number;
+      smtpEncryption?: "tls" | "ssl" | "none";
+      smtpUsername?: string;
+      smtpPassword?: string;
+      smtpFromAddress?: string;
+      smtpFromName?: string;
+      alertEmailRecipients?: string;
+      notifyWhatsappEnabled?: boolean;
+      whatsappProvider?: WhatsAppProvider;
+      whatsappApiUrl?: string;
+      whatsappApiToken?: string;
+      whatsappTargets?: string;
+      whatsappSession?: string;
+      notifyOnRecovery?: boolean;
     }): Promise<{ ok: boolean; error?: string }> => {
       if (dataMode === "api") {
         try {
-          const res = await apiRequest<{
-            data: {
-              base_url: string;
-              api_base_url: string;
-              configured: boolean;
-              api_token_masked: string;
-              sync_interval_minutes: number;
-              verify_ssl: boolean;
-              last_sync_at: string | null;
-              last_sync_ok: boolean | null;
-              last_sync_message: string | null;
-            };
-          }>("/monitoring/settings", {
+          await apiRequest("/monitoring/settings", {
             method: "PUT",
             body: {
-              base_url: patch.baseUrl ?? state.librenms.baseUrl,
-              api_token: patch.apiToken || undefined,
-              sync_interval_minutes:
-                patch.syncIntervalMinutes ?? state.librenms.syncIntervalMinutes,
-              verify_ssl: patch.verifySsl ?? state.librenms.verifySsl ?? true,
+              ...(patch.syncIntervalMinutes !== undefined
+                ? { sync_interval_minutes: patch.syncIntervalMinutes }
+                : {}),
+              ...(patch.defaultSnmpCommunity
+                ? { default_snmp_community: patch.defaultSnmpCommunity }
+                : {}),
+              ...(patch.defaultSnmpPort !== undefined
+                ? { default_snmp_port: patch.defaultSnmpPort }
+                : {}),
+              ...(patch.pingTimeoutMs !== undefined
+                ? { ping_timeout_ms: patch.pingTimeoutMs }
+                : {}),
+              ...(patch.downThresholdCount !== undefined
+                ? { down_threshold_count: patch.downThresholdCount }
+                : {}),
+              ...(patch.latencyWarnMs !== undefined
+                ? { latency_warn_ms: patch.latencyWarnMs }
+                : {}),
+              ...(patch.cpuWarnPercent !== undefined
+                ? { cpu_warn_percent: patch.cpuWarnPercent }
+                : {}),
+              ...(patch.cpuCritPercent !== undefined
+                ? { cpu_crit_percent: patch.cpuCritPercent }
+                : {}),
+              ...(patch.memWarnPercent !== undefined
+                ? { mem_warn_percent: patch.memWarnPercent }
+                : {}),
+              ...(patch.memCritPercent !== undefined
+                ? { mem_crit_percent: patch.memCritPercent }
+                : {}),
+              ...(patch.retentionDays !== undefined
+                ? { retention_days: patch.retentionDays }
+                : {}),
+              ...(patch.notifyEmailEnabled !== undefined
+                ? { notify_email_enabled: patch.notifyEmailEnabled }
+                : {}),
+              ...(patch.smtpHost !== undefined
+                ? { smtp_host: patch.smtpHost || null }
+                : {}),
+              ...(patch.smtpPort !== undefined
+                ? { smtp_port: patch.smtpPort }
+                : {}),
+              ...(patch.smtpEncryption !== undefined
+                ? { smtp_encryption: patch.smtpEncryption }
+                : {}),
+              ...(patch.smtpUsername !== undefined
+                ? { smtp_username: patch.smtpUsername || null }
+                : {}),
+              ...(patch.smtpPassword
+                ? { smtp_password: patch.smtpPassword }
+                : {}),
+              ...(patch.smtpFromAddress !== undefined
+                ? { smtp_from_address: patch.smtpFromAddress || null }
+                : {}),
+              ...(patch.smtpFromName !== undefined
+                ? { smtp_from_name: patch.smtpFromName || "Gunode Alerts" }
+                : {}),
+              ...(patch.alertEmailRecipients !== undefined
+                ? { alert_email_recipients: patch.alertEmailRecipients || null }
+                : {}),
+              ...(patch.notifyWhatsappEnabled !== undefined
+                ? { notify_whatsapp_enabled: patch.notifyWhatsappEnabled }
+                : {}),
+              ...(patch.whatsappProvider !== undefined
+                ? { whatsapp_provider: patch.whatsappProvider }
+                : {}),
+              ...(patch.whatsappApiUrl !== undefined
+                ? { whatsapp_api_url: patch.whatsappApiUrl || null }
+                : {}),
+              ...(patch.whatsappApiToken
+                ? { whatsapp_api_token: patch.whatsappApiToken }
+                : {}),
+              ...(patch.whatsappTargets !== undefined
+                ? { whatsapp_targets: patch.whatsappTargets || null }
+                : {}),
+              ...(patch.whatsappSession !== undefined
+                ? { whatsapp_session: patch.whatsappSession || null }
+                : {}),
+              ...(patch.notifyOnRecovery !== undefined
+                ? { notify_on_recovery: patch.notifyOnRecovery }
+                : {}),
             },
           });
 
-          const d = res.data;
-          setState((prev) => ({
-            ...prev,
-            librenms: {
-              ...prev.librenms,
-              baseUrl: d.base_url,
-              apiBaseUrl: d.api_base_url,
-              apiTokenMasked: d.api_token_masked,
-              syncIntervalMinutes:
-                d.sync_interval_minutes === 1 || d.sync_interval_minutes === 5
-                  ? d.sync_interval_minutes
-                  : 2,
-              verifySsl: d.verify_ssl,
-              connected: Boolean(d.configured && d.last_sync_ok !== false),
-              lastSyncAt: d.last_sync_at ?? "",
-              lastSyncOk: d.last_sync_ok,
-              lastSyncMessage: d.last_sync_message,
-            },
-          }));
-
+          await fetchAllFromApi();
           pushToast({
-            title: "Settings saved",
-            description: "Monitoring endpoint and encrypted token saved to server.",
+            title: "Monitoring settings saved",
+            description: "Native poller and alert channels updated.",
             variant: "success",
           });
           return { ok: true };
@@ -2219,117 +2394,233 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
       }));
       pushToast({
         title: "Settings saved",
-        description: "Monitoring sync configuration updated.",
+        description: "Monitoring configuration updated.",
         variant: "success",
       });
       return { ok: true };
     },
-    [dataMode, state.librenms, pushToast]
+    [dataMode, fetchAllFromApi, pushToast]
   );
 
-  const testLibreNmsConnection = useCallback(
-    async (input?: {
-      baseUrl?: string;
-      apiToken?: string;
-      verifySsl?: boolean;
-    }): Promise<{
-      ok: boolean;
-      message: string;
-      remoteDevices?: number;
-      apiBaseUrl?: string;
-    }> => {
+  const triggerLibreNmsSync = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setIsSyncingLibreNms(true);
+      }
+
       if (dataMode === "api") {
         try {
-          const res = await apiRequest<{
-            ok: boolean;
-            message: string;
-            remote_devices: number;
-            api_base_url: string;
-          }>("/monitoring/test", {
-            method: "POST",
-            body: {
-              base_url: input?.baseUrl || undefined,
-              api_token: input?.apiToken || undefined,
-              verify_ssl: input?.verifySsl,
-            },
-          });
+          if (silent) {
+            // Silent auto-refresh: read latest background-polled overview first;
+            // only trigger a poll if the background scheduler hasn't polled recently.
+            let monRes = await apiRequest<{
+              settings: Record<string, unknown>;
+              devices: Array<RawDevice & { latest_telemetry?: RawTelemetry | null }>;
+              alerts: RawAlert[];
+            }>("/monitoring/overview");
+
+            const lastSyncIso =
+              typeof monRes.settings?.last_sync_at === "string"
+                ? monRes.settings.last_sync_at
+                : "";
+            const intervalSec =
+              Number(monRes.settings?.sync_interval_minutes ?? 1) * 60;
+            const ageSec = lastSyncIso
+              ? (Date.now() - new Date(lastSyncIso).getTime()) / 1000
+              : Infinity;
+
+            if (ageSec > intervalSec + 10) {
+              await apiRequest("/monitoring/poll", { method: "POST" }).catch(
+                () => {}
+              );
+              monRes = await apiRequest<{
+                settings: Record<string, unknown>;
+                devices: Array<
+                  RawDevice & { latest_telemetry?: RawTelemetry | null }
+                >;
+                alerts: RawAlert[];
+              }>("/monitoring/overview");
+            }
+
+            const telemetryList: DeviceTelemetry[] = monRes.devices
+              .map((d) => d.latest_telemetry)
+              .filter((t): t is RawTelemetry => Boolean(t))
+              .map(mapTelemetry);
+
+            const statusById = new Map(
+              monRes.devices.map((d) => [String(d.id), mapDevice(d)])
+            );
+
+            setState((prev) => ({
+              ...prev,
+              devices: prev.devices.map((d) => statusById.get(d.id) ?? d),
+              telemetry: telemetryList,
+              libreNmsAlerts: monRes.alerts.map(mapAlert),
+              librenms: {
+                ...prev.librenms,
+                connected: true,
+                lastSyncAt:
+                  typeof monRes.settings?.last_sync_at === "string"
+                    ? monRes.settings.last_sync_at
+                    : new Date().toISOString(),
+                lastSyncOk:
+                  typeof monRes.settings?.last_sync_ok === "boolean"
+                    ? monRes.settings.last_sync_ok
+                    : prev.librenms.lastSyncOk,
+                lastSyncMessage:
+                  typeof monRes.settings?.last_sync_message === "string"
+                    ? monRes.settings.last_sync_message
+                    : prev.librenms.lastSyncMessage,
+              },
+            }));
+            return;
+          }
+
+          const res = await apiRequest<{ ok: boolean; message: string }>(
+            "/monitoring/poll",
+            { method: "POST" }
+          );
+          await fetchAllFromApi();
           pushToast({
-            title: "Connection successful",
+            title: "Native poll complete",
             description: res.message,
             variant: "success",
           });
-          return {
-            ok: true,
-            message: res.message,
-            remoteDevices: res.remote_devices,
-            apiBaseUrl: res.api_base_url,
-          };
         } catch (err) {
-          const message =
-            err instanceof Error ? err.message : "Poller connection failed.";
-          pushToast({
-            title: "Connection test failed",
-            description: message,
-            variant: "error",
-          });
-          return { ok: false, message };
+          if (!silent) {
+            await fetchAllFromApi().catch(() => {});
+            pushToast({
+              title: "Monitoring poll failed",
+              description:
+                err instanceof Error ? err.message : "Unable to poll devices.",
+              variant: "warning",
+            });
+          }
+        } finally {
+          if (!silent) {
+            setIsSyncingLibreNms(false);
+          }
         }
+        return;
       }
 
-      return {
-        ok: true,
-        message: "Connected (Demo mode)",
-        remoteDevices: state.devices.length,
-      };
+      if (!silent) {
+        await new Promise((resolve) => setTimeout(resolve, 450));
+      }
+      const now = new Date().toISOString();
+      setState((prev) => ({
+        ...prev,
+        devices: prev.devices.map((d) => ({ ...d, lastPolledAt: now })),
+        librenms: { ...prev.librenms, connected: true, lastSyncAt: now },
+      }));
+      if (!silent) {
+        appendAudit("librenms_sync", "System", "Manual native device poll");
+        setIsSyncingLibreNms(false);
+        pushToast({
+          title: "Devices polled",
+          description: "Live telemetry refreshed.",
+          variant: "success",
+        });
+      }
     },
-    [dataMode, state.devices.length, pushToast]
+    [dataMode, fetchAllFromApi, appendAudit, pushToast]
   );
 
-  const triggerLibreNmsSync = useCallback(async () => {
-    setIsSyncingLibreNms(true);
-    if (dataMode === "api") {
+  const pollSingleDevice = useCallback(
+    async (deviceId: string): Promise<{ ok: boolean; message: string }> => {
+      if (dataMode === "api") {
+        try {
+          const res = await apiRequest<{ ok: boolean; message: string }>(
+            `/devices/${deviceId}/poll`,
+            { method: "POST" }
+          );
+          await fetchAllFromApi();
+          pushToast({
+            title: "Probe complete",
+            description: res.message,
+            variant: "success",
+          });
+          return { ok: true, message: res.message };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Probe failed.";
+          pushToast({
+            title: "Probe failed",
+            description: msg,
+            variant: "error",
+          });
+          return { ok: false, message: msg };
+        }
+      }
+      return { ok: true, message: "Probe OK (Demo mode)" };
+    },
+    [dataMode, fetchAllFromApi, pushToast]
+  );
+
+  const testEmailNotification = useCallback(
+    async (recipient?: string): Promise<{ ok: boolean; message: string }> => {
+      if (dataMode !== "api") {
+        return { ok: true, message: "Test email sent (Demo mode)" };
+      }
       try {
         const res = await apiRequest<{ ok: boolean; message: string }>(
-          "/librenms/sync",
-          { method: "POST" }
+          "/monitoring/test-email",
+          {
+            method: "POST",
+            body: recipient ? { recipient } : {},
+          }
         );
-        await fetchAllFromApi();
         pushToast({
-          title: "Status sync complete",
+          title: "Test email sent",
           description: res.message,
           variant: "success",
         });
+        return { ok: true, message: res.message };
       } catch (err) {
-        await fetchAllFromApi().catch(() => {});
+        const msg = err instanceof Error ? err.message : "Email test failed.";
         pushToast({
-          title: "Monitoring poller unreachable",
-          description:
-            err instanceof Error
-              ? err.message
-              : "Check poller endpoint configuration in Settings.",
-          variant: "warning",
+          title: "Email test failed",
+          description: msg,
+          variant: "error",
         });
-      } finally {
-        setIsSyncingLibreNms(false);
+        return { ok: false, message: msg };
       }
-      return;
-    }
+    },
+    [dataMode, pushToast]
+  );
 
-    await new Promise((resolve) => setTimeout(resolve, 550));
-    const now = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      devices: prev.devices.map((d) => ({ ...d, lastPolledAt: now })),
-      librenms: { ...prev.librenms, connected: true, lastSyncAt: now },
-    }));
-    appendAudit("librenms_sync", "System", "Manual monitoring status sync");
-    setIsSyncingLibreNms(false);
-    pushToast({
-      title: "Status synced",
-      description: "Device status and telemetry refreshed.",
-      variant: "success",
-    });
-  }, [dataMode, fetchAllFromApi, appendAudit, pushToast]);
+  const testWhatsAppNotification = useCallback(
+    async (target?: string): Promise<{ ok: boolean; message: string }> => {
+      if (dataMode !== "api") {
+        return { ok: true, message: "Test WhatsApp sent (Demo mode)" };
+      }
+      try {
+        const res = await apiRequest<{ ok: boolean; message: string }>(
+          "/monitoring/test-whatsapp",
+          {
+            method: "POST",
+            body: target ? { target } : {},
+          }
+        );
+        pushToast({
+          title: "Test WhatsApp sent",
+          description: res.message,
+          variant: "success",
+        });
+        return { ok: true, message: res.message };
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "WhatsApp test failed.";
+        pushToast({
+          title: "WhatsApp test failed",
+          description: msg,
+          variant: "error",
+        });
+        return { ok: false, message: msg };
+      }
+    },
+    [dataMode, pushToast]
+  );
 
   const acknowledgeLibreNmsAlert = useCallback(
     async (alertId: string) => {
@@ -2657,8 +2948,10 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
     saveTopologyLayout,
     deleteTopology,
     updateLibreNmsSettings,
-    testLibreNmsConnection,
     triggerLibreNmsSync,
+    pollSingleDevice,
+    testEmailNotification,
+    testWhatsAppNotification,
     isSyncingLibreNms,
     acknowledgeLibreNmsAlert,
     linkDeviceLibreNmsId,
