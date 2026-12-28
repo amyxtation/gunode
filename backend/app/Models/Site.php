@@ -18,6 +18,7 @@ class Site extends Model
         'gateway_ip',
         'gateway_status',
         'public_ip',
+        'providers_json',
         'uplink_status',
         'uplink_label',
         'latency_ms',
@@ -28,6 +29,7 @@ class Site extends Model
         return [
             'bandwidth_mbps' => 'float',
             'latency_ms' => 'float',
+            'providers_json' => 'array',
         ];
     }
 

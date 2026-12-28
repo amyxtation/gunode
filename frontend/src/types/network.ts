@@ -28,6 +28,16 @@ export type MonitorMode = "icmp" | "icmp_snmp" | "tcp" | "disabled";
 
 export type WhatsAppProvider = "fonnte" | "wablas" | "waha" | "custom";
 
+export interface SiteProvider {
+  name: string;
+  bandwidthMbps?: number;
+  bandwidthType: BandwidthType;
+  gatewayIp?: string;
+  gatewayStatus: GatewayStatus;
+  latencyMs?: number | null;
+  publicIp?: string;
+}
+
 export interface Site {
   id: string;
   name: string;
@@ -40,6 +50,7 @@ export interface Site {
   gatewayIp?: string;
   gatewayStatus: GatewayStatus;
   publicIp?: string;
+  providers?: SiteProvider[];
   uplinkStatus: "online" | "degraded" | "offline";
   uplinkLabel: string;
   latencyMs?: number;

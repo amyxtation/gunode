@@ -31,17 +31,20 @@ import { isIpInCidr, parseCidr } from "@/lib/ip-utils";
 import type {
   AccessType,
   AuditLog,
+  BandwidthType,
   Credential,
   Device,
   DeviceStatus,
   DeviceTelemetry,
   DeviceType,
+  GatewayStatus,
   IpAddress,
   IpStatus,
   LibreNmsAlert,
   LibreNmsSettings,
   MonitorMode,
   Site,
+  SiteProvider,
   Subnet,
   ToastItem,
   Topology,
@@ -79,6 +82,16 @@ interface SlideOverState {
 }
 
 // Raw Laravel JSON shapes for clean mapping
+interface RawSiteProvider {
+  name?: string | null;
+  bandwidth_mbps?: number | string | null;
+  bandwidth_type?: BandwidthType | null;
+  gateway_ip?: string | null;
+  gateway_status?: GatewayStatus | null;
+  latency_ms?: number | string | null;
+  public_ip?: string | null;
+}
+
 interface RawSite {
   id: number | string;
   name: string;
@@ -91,6 +104,7 @@ interface RawSite {
   gateway_ip?: string | null;
   gateway_status?: Site["gatewayStatus"] | null;
   public_ip?: string | null;
+  providers_json?: RawSiteProvider[] | null;
   uplink_status?: Site["uplinkStatus"];
   uplink_label?: string | null;
   latency_ms?: number | string | null;
@@ -230,28 +244,82 @@ function stripHostCidr(ip?: string | null): string {
 }
 
 function mapSite(r: RawSite): Site {
-  const provider = r.network_provider ?? r.uplink_label ?? undefined;
+  const mappedProviders: SiteProvider[] = Array.isArray(r.providers_json)
+    ? r.providers_json.map((p) => ({
+        name: p.name?.trim() ?? "",
+        bandwidthMbps:
+          p.bandwidth_mbps !== null &&
+          p.bandwidth_mbps !== undefined &&
+          p.bandwidth_mbps !== ""
+            ? Number(p.bandwidth_mbps)
+            : undefined,
+        bandwidthType: p.bandwidth_type ?? "Dedicated",
+        gatewayIp: stripHostCidr(p.gateway_ip) || undefined,
+        gatewayStatus: p.gateway_status ?? "unknown",
+        latencyMs:
+          p.latency_ms !== null &&
+          p.latency_ms !== undefined &&
+          p.latency_ms !== ""
+            ? Number(p.latency_ms)
+            : null,
+        publicIp: p.public_ip?.trim() || undefined,
+      }))
+    : [];
+
+  const flatProvider = r.network_provider ?? r.uplink_label ?? undefined;
+  const flatPublicIp = r.public_ip?.trim() || undefined;
+  const flatGatewayIp = stripHostCidr(r.gateway_ip) || undefined;
+  const flatBwMbps =
+    r.bandwidth_mbps !== null && r.bandwidth_mbps !== undefined
+      ? Number(r.bandwidth_mbps)
+      : undefined;
+  const flatLatency =
+    r.latency_ms !== null && r.latency_ms !== undefined
+      ? Number(r.latency_ms)
+      : undefined;
+
+  const providers: SiteProvider[] =
+    mappedProviders.length > 0
+      ? mappedProviders
+      : flatProvider ||
+          flatBwMbps !== undefined ||
+          flatGatewayIp ||
+          flatPublicIp
+        ? [
+            {
+              name: flatProvider ?? "",
+              bandwidthMbps: flatBwMbps,
+              bandwidthType: r.bandwidth_type ?? "Dedicated",
+              gatewayIp: flatGatewayIp,
+              gatewayStatus: r.gateway_status ?? "unknown",
+              latencyMs: flatLatency ?? null,
+              publicIp: flatPublicIp,
+            },
+          ]
+        : [];
+
+  const primary = providers[0];
+  const providerName = primary?.name || flatProvider;
+
   return {
     id: String(r.id),
     name: r.name,
     code: r.code,
     address: r.address ?? undefined,
     description: r.description ?? undefined,
-    networkProvider: provider,
-    bandwidthMbps:
-      r.bandwidth_mbps !== null && r.bandwidth_mbps !== undefined
-        ? Number(r.bandwidth_mbps)
-        : undefined,
-    bandwidthType: r.bandwidth_type ?? undefined,
-    gatewayIp: stripHostCidr(r.gateway_ip) || undefined,
-    gatewayStatus: r.gateway_status ?? "unknown",
-    publicIp: stripHostCidr(r.public_ip) || undefined,
+    networkProvider: providerName,
+    bandwidthMbps: primary?.bandwidthMbps ?? flatBwMbps,
+    bandwidthType: primary?.bandwidthType ?? r.bandwidth_type ?? undefined,
+    gatewayIp: primary?.gatewayIp ?? flatGatewayIp,
+    gatewayStatus: primary?.gatewayStatus ?? r.gateway_status ?? "unknown",
+    publicIp: primary?.publicIp ?? flatPublicIp,
+    providers,
     uplinkStatus: r.uplink_status ?? "online",
-    uplinkLabel: provider ?? "Direct Uplink",
+    uplinkLabel: providerName ?? "Direct Uplink",
     latencyMs:
-      r.latency_ms !== null && r.latency_ms !== undefined
-        ? Number(r.latency_ms)
-        : undefined,
+      primary?.latencyMs !== null && primary?.latencyMs !== undefined
+        ? primary.latencyMs
+        : flatLatency,
   };
 }
 
@@ -493,7 +561,8 @@ interface GunodeContextValue {
   deleteSite: (id: string) => Promise<{ ok: boolean; error?: string }>;
   pingSiteGateway: (
     gatewayIp: string,
-    siteId?: string
+    siteId?: string,
+    providerIndex?: number
   ) => Promise<{
     ok: boolean;
     status: Site["gatewayStatus"];
@@ -1114,6 +1183,19 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
               gateway_ip: input.gatewayIp || null,
               gateway_status: input.gatewayStatus || "unknown",
               public_ip: input.publicIp || null,
+              ...(input.providers
+                ? {
+                    providers: input.providers.map((p) => ({
+                      name: p.name || null,
+                      bandwidth_mbps: p.bandwidthMbps ?? null,
+                      bandwidth_type: p.bandwidthType || "Dedicated",
+                      gateway_ip: p.gatewayIp || null,
+                      gateway_status: p.gatewayStatus || "unknown",
+                      latency_ms: p.latencyMs ?? null,
+                      public_ip: p.publicIp || null,
+                    })),
+                  }
+                : {}),
               uplink_status: input.uplinkStatus,
               uplink_label: input.networkProvider || input.uplinkLabel || null,
               latency_ms: input.latencyMs ?? null,
@@ -1186,6 +1268,19 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
               gateway_ip: patch.gatewayIp ?? null,
               gateway_status: patch.gatewayStatus ?? "unknown",
               public_ip: patch.publicIp ?? null,
+              ...(patch.providers
+                ? {
+                    providers: patch.providers.map((p) => ({
+                      name: p.name || null,
+                      bandwidth_mbps: p.bandwidthMbps ?? null,
+                      bandwidth_type: p.bandwidthType || "Dedicated",
+                      gateway_ip: p.gatewayIp || null,
+                      gateway_status: p.gatewayStatus || "unknown",
+                      latency_ms: p.latencyMs ?? null,
+                      public_ip: p.publicIp || null,
+                    })),
+                  }
+                : {}),
               uplink_status: patch.uplinkStatus,
               uplink_label: patch.networkProvider ?? patch.uplinkLabel ?? null,
               latency_ms: patch.latencyMs ?? null,
@@ -1319,7 +1414,8 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
   const pingSiteGateway = useCallback(
     async (
       gatewayIp: string,
-      siteId?: string
+      siteId?: string,
+      providerIndex?: number
     ): Promise<{
       ok: boolean;
       status: Site["gatewayStatus"];
@@ -1350,6 +1446,9 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
             body: {
               gateway_ip: ip,
               ...(siteId ? { site_id: Number(siteId) } : {}),
+              ...(providerIndex !== undefined
+                ? { provider_index: providerIndex }
+                : {}),
             },
           });
           if (siteId) {
@@ -1375,19 +1474,34 @@ export function GunodeProvider({ children }: { children: React.ReactNode }) {
       await new Promise((r) => setTimeout(r, 450));
       const simulatedLatency = Number((1.2 + Math.random() * 14).toFixed(1));
       if (siteId) {
+        const idx = providerIndex ?? 0;
         setState((prev) => ({
           ...prev,
-          sites: prev.sites.map((s) =>
-            s.id === siteId
-              ? {
-                  ...s,
-                  gatewayIp: ip,
-                  gatewayStatus: "online",
-                  uplinkStatus: "online",
-                  latencyMs: simulatedLatency,
-                }
-              : s
-          ),
+          sites: prev.sites.map((s) => {
+            if (s.id !== siteId) return s;
+            const nextProviders = (s.providers ?? []).map((p, i) =>
+              i === idx
+                ? {
+                    ...p,
+                    gatewayIp: ip,
+                    gatewayStatus: "online" as const,
+                    latencyMs: simulatedLatency,
+                  }
+                : p
+            );
+            return {
+              ...s,
+              providers: nextProviders.length > 0 ? nextProviders : s.providers,
+              ...(idx === 0
+                ? {
+                    gatewayIp: ip,
+                    gatewayStatus: "online" as const,
+                    uplinkStatus: "online" as const,
+                    latencyMs: simulatedLatency,
+                  }
+                : {}),
+            };
+          }),
         }));
       }
       return {

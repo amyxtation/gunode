@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
-import { KeyRound, Plus, Search, Server, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Edit3, KeyRound, Plus, Search, Server, X } from "lucide-react";
 import { useGunode } from "@/context/GunodeContext";
 import { CredentialRow } from "@/components/CredentialRow";
 import {
@@ -12,6 +12,7 @@ import {
 import { InfoTooltip } from "@/components/InfoTooltip";
 import type {
   AccessType,
+  Device,
   DeviceStatus,
   DeviceType,
   MonitorMode,
@@ -45,6 +46,7 @@ export default function DevicesPage() {
     canEdit,
     openDeviceDrawer,
     addDevice,
+    updateDevice,
     addCredential,
   } = useGunode();
 
@@ -53,7 +55,8 @@ export default function DevicesPage() {
   const [typeFilter, setTypeFilter] = useState<"all" | DeviceType>("all");
   const [statusFilter, setStatusFilter] = useState<"all" | DeviceStatus>("all");
 
-  const [showAddDevice, setShowAddDevice] = useState(false);
+  const [showDeviceModal, setShowDeviceModal] = useState(false);
+  const [editingDevice, setEditingDevice] = useState<Device | null>(null);
   const [devName, setDevName] = useState("");
   const [devSiteId, setDevSiteId] = useState(sites[0]?.id ?? "");
   const [devType, setDevType] = useState<DeviceType>("router");
@@ -64,6 +67,7 @@ export default function DevicesPage() {
   const [devMonitorMode, setDevMonitorMode] =
     useState<MonitorMode>("icmp_snmp");
   const [devSnmpCommunity, setDevSnmpCommunity] = useState("");
+  const [devClearSnmp, setDevClearSnmp] = useState(false);
   const [devSnmpPort, setDevSnmpPort] = useState("161");
   const [devTcpPort, setDevTcpPort] = useState("22");
   const [devStatus, setDevStatus] = useState<DeviceStatus>("unknown");
@@ -76,6 +80,21 @@ export default function DevicesPage() {
   const [credUsername, setCredUsername] = useState("");
   const [credPassword, setCredPassword] = useState("");
   const [credNotes, setCredNotes] = useState("");
+
+  useEffect(() => {
+    if (!showDeviceModal && !showAddCred) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showDeviceModal) {
+        setShowDeviceModal(false);
+        setEditingDevice(null);
+      } else if (showAddCred) {
+        setShowAddCred(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showDeviceModal, showAddCred]);
 
   const siteMap = useMemo(() => new Map(sites.map((s) => [s.id, s])), [sites]);
   const deviceMap = useMemo(
@@ -116,38 +135,95 @@ export default function DevicesPage() {
     });
   }, [credentials, deviceMap, selectedSiteId, search]);
 
-  const handleCreateDevice = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!devName.trim() || !devIp.trim()) return;
-    await addDevice({
-      name: devName.trim(),
-      siteId: devSiteId,
-      type: devType,
-      vendor: devVendor.trim() || undefined,
-      model: devModel.trim() || undefined,
-      serialNumber: devSerial.trim() || undefined,
-      primaryIp: devIp.trim(),
-      monitorMode: devMonitorMode,
-      snmpCommunity:
-        devMonitorMode === "icmp_snmp" && devSnmpCommunity.trim()
-          ? devSnmpCommunity.trim()
-          : undefined,
-      snmpPort: devSnmpPort ? Number(devSnmpPort) : 161,
-      tcpPort:
-        devMonitorMode === "tcp" && devTcpPort ? Number(devTcpPort) : null,
-      status: devStatus,
-      notes: devNotes.trim() || undefined,
-    });
+  const openAddDeviceModal = () => {
+    setEditingDevice(null);
     setDevName("");
+    setDevSiteId(
+      selectedSiteId !== "all" ? selectedSiteId : sites[0]?.id ?? ""
+    );
+    setDevType("router");
     setDevVendor("");
     setDevModel("");
     setDevSerial("");
     setDevIp("");
+    setDevMonitorMode("icmp_snmp");
     setDevSnmpCommunity("");
+    setDevClearSnmp(false);
     setDevSnmpPort("161");
     setDevTcpPort("22");
+    setDevStatus("unknown");
     setDevNotes("");
-    setShowAddDevice(false);
+    setShowDeviceModal(true);
+  };
+
+  const openEditDeviceModal = (dev: Device) => {
+    setEditingDevice(dev);
+    setDevName(dev.name);
+    setDevSiteId(dev.siteId);
+    setDevType(dev.type);
+    setDevVendor(dev.vendor ?? "");
+    setDevModel(dev.model ?? "");
+    setDevSerial(dev.serialNumber ?? "");
+    setDevIp(dev.primaryIp);
+    setDevMonitorMode(dev.monitorMode ?? "icmp");
+    setDevSnmpCommunity("");
+    setDevClearSnmp(false);
+    setDevSnmpPort(String(dev.snmpPort ?? 161));
+    setDevTcpPort(String(dev.tcpPort ?? 22));
+    setDevStatus(dev.status);
+    setDevNotes(dev.notes ?? "");
+    setShowDeviceModal(true);
+  };
+
+  const handleSaveDevice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!devName.trim() || !devIp.trim()) return;
+
+    if (editingDevice) {
+      await updateDevice(editingDevice.id, {
+        name: devName.trim(),
+        siteId: devSiteId,
+        type: devType,
+        vendor: devVendor.trim(),
+        model: devModel.trim(),
+        serialNumber: devSerial.trim(),
+        primaryIp: devIp.trim(),
+        monitorMode: devMonitorMode,
+        snmpCommunity:
+          devMonitorMode === "icmp_snmp" && devSnmpCommunity.trim()
+            ? devSnmpCommunity.trim()
+            : undefined,
+        clearSnmpCommunity: devMonitorMode === "icmp_snmp" && devClearSnmp,
+        snmpPort: devSnmpPort ? Number(devSnmpPort) : 161,
+        tcpPort:
+          devMonitorMode === "tcp" && devTcpPort ? Number(devTcpPort) : null,
+        status: devStatus,
+        notes: devNotes.trim(),
+      });
+    } else {
+      await addDevice({
+        name: devName.trim(),
+        siteId: devSiteId,
+        type: devType,
+        vendor: devVendor.trim() || undefined,
+        model: devModel.trim() || undefined,
+        serialNumber: devSerial.trim() || undefined,
+        primaryIp: devIp.trim(),
+        monitorMode: devMonitorMode,
+        snmpCommunity:
+          devMonitorMode === "icmp_snmp" && devSnmpCommunity.trim()
+            ? devSnmpCommunity.trim()
+            : undefined,
+        snmpPort: devSnmpPort ? Number(devSnmpPort) : 161,
+        tcpPort:
+          devMonitorMode === "tcp" && devTcpPort ? Number(devTcpPort) : null,
+        status: devStatus,
+        notes: devNotes.trim() || undefined,
+      });
+    }
+
+    setShowDeviceModal(false);
+    setEditingDevice(null);
   };
 
   const handleCreateCredential = async (e: React.FormEvent) => {
@@ -202,14 +278,7 @@ export default function DevicesPage() {
               type="button"
               disabled={sites.length === 0}
               title={sites.length === 0 ? "Create a site first" : "Add device"}
-              onClick={() => {
-                setDevSiteId(
-                  selectedSiteId !== "all"
-                    ? selectedSiteId
-                    : sites[0]?.id ?? ""
-                );
-                setShowAddDevice(true);
-              }}
+              onClick={openAddDeviceModal}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-45"
             >
               <Plus className="h-4 w-4" />
@@ -375,17 +444,33 @@ export default function DevicesPage() {
                           </span>
                         </td>
                         <td className="px-5 py-3.5 text-right">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openDeviceDrawer(dev.id, "credentials");
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-indigo-400"
-                          >
-                            <KeyRound className="h-3 w-3" />
-                            Credentials
-                          </button>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openEditDeviceModal(dev);
+                                }}
+                                title="Edit device"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-indigo-400"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                                Edit
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openDeviceDrawer(dev.id, "credentials");
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:border-indigo-300 hover:text-indigo-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:text-indigo-400"
+                            >
+                              <KeyRound className="h-3 w-3" />
+                              Credentials
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -418,20 +503,23 @@ export default function DevicesPage() {
         </div>
       )}
 
-      {/* Add Device Modal */}
-      {showAddDevice && (
+      {/* Add / Edit Device Modal */}
+      {showDeviceModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
           <form
-            onSubmit={handleCreateDevice}
-            className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            onSubmit={handleSaveDevice}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Add Device
+                {editingDevice ? "Edit Device" : "Add Device"}
               </h2>
               <button
                 type="button"
-                onClick={() => setShowAddDevice(false)}
+                onClick={() => {
+                  setShowDeviceModal(false);
+                  setEditingDevice(null);
+                }}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
@@ -568,15 +656,36 @@ export default function DevicesPage() {
                 <>
                   <div>
                     <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                      SNMPv2c Community (optional)
+                      SNMPv2c Community{" "}
+                      {editingDevice?.hasCustomSnmpCommunity
+                        ? "(Custom set)"
+                        : "(optional)"}
                     </label>
                     <input
                       type="password"
                       value={devSnmpCommunity}
-                      onChange={(e) => setDevSnmpCommunity(e.target.value)}
-                      placeholder="Leave blank for global default"
+                      onChange={(e) => {
+                        setDevSnmpCommunity(e.target.value);
+                        if (e.target.value) setDevClearSnmp(false);
+                      }}
+                      placeholder={
+                        editingDevice
+                          ? "Leave blank to keep current"
+                          : "Leave blank for global default"
+                      }
                       className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs dark:border-slate-700 dark:bg-slate-800"
                     />
+                    {editingDevice?.hasCustomSnmpCommunity && (
+                      <label className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-500">
+                        <input
+                          type="checkbox"
+                          checked={devClearSnmp}
+                          onChange={(e) => setDevClearSnmp(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                        />
+                        Use global default community
+                      </label>
+                    )}
                   </div>
                   <div>
                     <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
@@ -627,7 +736,10 @@ export default function DevicesPage() {
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowAddDevice(false)}
+                onClick={() => {
+                  setShowDeviceModal(false);
+                  setEditingDevice(null);
+                }}
                 className="rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 Cancel
@@ -636,7 +748,7 @@ export default function DevicesPage() {
                 type="submit"
                 className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
               >
-                Save Device
+                {editingDevice ? "Save Changes" : "Save Device"}
               </button>
             </div>
           </form>
