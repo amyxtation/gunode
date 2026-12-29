@@ -306,9 +306,103 @@ export default function SettingsPage() {
     }
   };
 
+  const persistEmailDraftIfNeeded = async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    const hasEmailDraft =
+      emailEnabledDraft !== null ||
+      smtpHostDraft !== null ||
+      smtpPortDraft !== null ||
+      smtpEncDraft !== null ||
+      smtpUserDraft !== null ||
+      smtpPassInput.trim() !== "" ||
+      smtpFromAddrDraft !== null ||
+      smtpFromNameDraft !== null ||
+      emailRecipientsDraft !== null ||
+      notifyRecoveryDraft !== null;
+
+    if (!isAdmin || !hasEmailDraft) {
+      return { ok: true };
+    }
+
+    const res = await updateLibreNmsSettings({
+      notifyEmailEnabled: emailEnabled,
+      smtpHost: smtpHost.trim(),
+      smtpPort: Number(smtpPort) || 587,
+      smtpEncryption: smtpEnc,
+      smtpUsername: smtpUser.trim(),
+      smtpPassword: smtpPassInput.trim() || undefined,
+      smtpFromAddress: smtpFromAddr.trim(),
+      smtpFromName: smtpFromName.trim() || "Gunode Alerts",
+      alertEmailRecipients: emailRecipients.trim(),
+      notifyOnRecovery: notifyRecovery,
+    });
+    if (res.ok) {
+      setSmtpPassInput("");
+      setEmailEnabledDraft(null);
+      setSmtpHostDraft(null);
+      setSmtpPortDraft(null);
+      setSmtpEncDraft(null);
+      setSmtpUserDraft(null);
+      setSmtpFromAddrDraft(null);
+      setSmtpFromNameDraft(null);
+      setEmailRecipientsDraft(null);
+      setNotifyRecoveryDraft(null);
+    }
+    return res;
+  };
+
+  const persistWaDraftIfNeeded = async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    const hasWaDraft =
+      waEnabledDraft !== null ||
+      waProviderDraft !== null ||
+      waUrlDraft !== null ||
+      waTokenInput.trim() !== "" ||
+      waTargetsDraft !== null ||
+      waSessionDraft !== null ||
+      notifyRecoveryDraft !== null;
+
+    if (!isAdmin || !hasWaDraft) {
+      return { ok: true };
+    }
+
+    const res = await updateLibreNmsSettings({
+      notifyWhatsappEnabled: waEnabled,
+      whatsappProvider: waProvider,
+      whatsappApiUrl: waUrl.trim(),
+      whatsappApiToken: waTokenInput.trim() || undefined,
+      whatsappTargets: waTargets.trim(),
+      whatsappSession: waSession.trim(),
+      notifyOnRecovery: notifyRecovery,
+    });
+    if (res.ok) {
+      setWaTokenInput("");
+      setWaEnabledDraft(null);
+      setWaProviderDraft(null);
+      setWaUrlDraft(null);
+      setWaTargetsDraft(null);
+      setWaSessionDraft(null);
+      setNotifyRecoveryDraft(null);
+    }
+    return res;
+  };
+
   const handleTestEmail = async () => {
     setTestingEmail(true);
     setNotifFeedback(null);
+    const saved = await persistEmailDraftIfNeeded();
+    if (!saved.ok) {
+      setTestingEmail(false);
+      setNotifFeedback({
+        ok: false,
+        message: saved.error ?? "Failed to save SMTP settings before testing.",
+      });
+      return;
+    }
     const res = await testEmailNotification(emailRecipients.trim() || undefined);
     setTestingEmail(false);
     setNotifFeedback(res);
@@ -317,6 +411,16 @@ export default function SettingsPage() {
   const handleTestWa = async () => {
     setTestingWa(true);
     setNotifFeedback(null);
+    const saved = await persistWaDraftIfNeeded();
+    if (!saved.ok) {
+      setTestingWa(false);
+      setNotifFeedback({
+        ok: false,
+        message:
+          saved.error ?? "Failed to save WhatsApp settings before testing.",
+      });
+      return;
+    }
     const res = await testWhatsAppNotification(waTargets.trim() || undefined);
     setTestingWa(false);
     setNotifFeedback(res);

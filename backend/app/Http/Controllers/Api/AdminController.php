@@ -79,6 +79,12 @@ class AdminController extends Controller
             'password' => ['sometimes', 'nullable', 'string', 'min:6'],
         ]);
 
+        if (isset($validated['role']) && $request->user()->id === $user->id && $validated['role'] !== 'admin') {
+            throw ValidationException::withMessages([
+                'role' => ['You cannot demote your own active Admin account.'],
+            ]);
+        }
+
         if (isset($validated['username'])) {
             $validated['username'] = strtolower(trim($validated['username']));
         }

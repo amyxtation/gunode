@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -174,11 +175,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={sidebarCollapsed ? toggleSidebar : undefined}
               title={sidebarCollapsed ? "Expand sidebar" : "Gunode"}
-              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-600/30 ${
-                sidebarCollapsed ? "hover:bg-indigo-700" : "cursor-default"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition ${
+                sidebarCollapsed
+                  ? "hover:bg-slate-100 dark:hover:bg-slate-800"
+                  : "cursor-default"
               }`}
             >
-              <Network className="h-5 w-5" />
+              <Image
+                src="/gunode.png"
+                alt="Gunode"
+                width={36}
+                height={36}
+                priority
+                className="h-9 w-9 object-contain"
+              />
             </button>
             {!sidebarCollapsed && (
               <div className="min-w-0">
@@ -421,9 +431,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <aside className="relative z-10 flex w-64 flex-col bg-white shadow-xl dark:bg-slate-900">
             <div className="flex h-16 items-center justify-between border-b border-slate-200 px-5 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-white">
-                  <Network className="h-4 w-4" />
-                </div>
+                <Image
+                  src="/gunode.png"
+                  alt="Gunode"
+                  width={32}
+                  height={32}
+                  priority
+                  className="h-8 w-8 object-contain"
+                />
                 <span className="text-base font-bold">Gunode</span>
               </div>
               <button

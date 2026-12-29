@@ -20,6 +20,16 @@ export const metadata: Metadata = {
   title: "Gunode — Network Documentation, IPAM & Monitoring",
   description:
     "Unified network topology, IP address management, encrypted credentials, and live monitoring.",
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/favicon-16x16.png", sizes: "16x16", type: "image/png" },
+      { url: "/favicon-32x32.png", sizes: "32x32", type: "image/png" },
+    ],
+    shortcut: "/favicon.ico",
+    apple: "/apple-touch-icon.png",
+  },
+  manifest: "/site.webmanifest",
 };
 
 export default function RootLayout({

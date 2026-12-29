@@ -141,6 +141,7 @@ class AlertNotificationService
             $mailer = Mail::build([
                 'transport' => 'smtp',
                 'scheme' => $scheme,
+                'auto_tls' => $encryption !== 'none',
                 'host' => $settings->smtp_host,
                 'port' => (int) ($settings->smtp_port ?: 587),
                 'username' => $settings->smtp_username ?: null,

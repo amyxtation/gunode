@@ -53,7 +53,7 @@ class MonitoringController extends Controller
             // WhatsApp
             'notify_whatsapp_enabled' => ['sometimes', 'boolean'],
             'whatsapp_provider' => ['sometimes', Rule::in(['fonnte', 'wablas', 'waha', 'custom'])],
-            'whatsapp_api_url' => ['nullable', 'url', 'max:255'],
+            'whatsapp_api_url' => ['nullable', 'url:http,https', 'max:255'],
             'whatsapp_api_token' => ['nullable', 'string', 'max:512'],
             'whatsapp_targets' => ['nullable', 'string', 'max:1000'],
             'whatsapp_session' => ['nullable', 'string', 'max:100'],

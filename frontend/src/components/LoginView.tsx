@@ -1,28 +1,14 @@
 "use client";
 
 import React, { useState } from "react";
-import {
-  AlertCircle,
-  Loader2,
-  Lock,
-  Network,
-  ShieldCheck,
-  User,
-  WifiOff,
-} from "lucide-react";
+import Image from "next/image";
+import { AlertCircle, Loader2, Lock, ShieldCheck, User } from "lucide-react";
 import { useGunode } from "@/context/GunodeContext";
-import { getApiBaseUrl } from "@/lib/api";
-
-const DEMO_ACCOUNTS = [
-  { label: "Admin", username: "admin", password: "password123", role: "Full Access" },
-  { label: "Operator", username: "operator", password: "password123", role: "Ops + Create" },
-  { label: "Viewer", username: "viewer", password: "password123", role: "Read-only" },
-];
 
 export function LoginView() {
-  const { loginWithApi, enterOfflineDemoMode } = useGunode();
-  const [username, setUsername] = useState("admin");
-  const [password, setPassword] = useState("password123");
+  const { loginWithApi } = useGunode();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -41,10 +27,17 @@ export function LoginView() {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
       <div className="w-full max-w-md space-y-6">
         <div className="text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-600 text-white shadow-md shadow-indigo-600/25">
-            <Network className="h-6 w-6" />
+          <div className="mx-auto flex h-14 w-14 items-center justify-center">
+            <Image
+              src="/gunode.png"
+              alt="Gunode"
+              width={56}
+              height={56}
+              priority
+              className="h-14 w-14 object-contain drop-shadow-sm"
+            />
           </div>
-          <h1 className="mt-4 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+          <h1 className="mt-3 text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             Sign in to Gunode
           </h1>
         </div>
@@ -72,7 +65,7 @@ export function LoginView() {
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="admin"
+                placeholder="Enter username"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pr-3 pl-9 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-white"
               />
             </div>
@@ -113,46 +106,7 @@ export function LoginView() {
               </>
             )}
           </button>
-
-          <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
-            <p className="text-[11px] font-medium text-slate-400">
-              Quick fill (password: <code className="font-mono">password123</code>)
-            </p>
-            <div className="mt-2 grid grid-cols-3 gap-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.label}
-                  type="button"
-                  onClick={() => {
-                    setUsername(acc.username);
-                    setPassword(acc.password);
-                    setError(null);
-                  }}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 px-2 py-2 text-left transition hover:border-indigo-400 hover:bg-indigo-50/40 dark:border-slate-700 dark:bg-slate-800/60 dark:hover:border-indigo-500/50"
-                >
-                  <p className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    @{acc.username}
-                  </p>
-                  <p className="mt-0.5 text-[10px] leading-tight text-slate-400">
-                    {acc.role}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
         </form>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
-          <span className="font-mono">{getApiBaseUrl()}</span>
-          <button
-            type="button"
-            onClick={enterOfflineDemoMode}
-            className="inline-flex items-center gap-1 font-medium text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400"
-          >
-            <WifiOff className="h-3 w-3" />
-            Offline Demo
-          </button>
-        </div>
       </div>
     </div>
   );

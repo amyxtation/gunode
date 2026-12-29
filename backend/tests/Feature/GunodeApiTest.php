@@ -5,6 +5,8 @@ namespace Tests\Feature;
 use App\Models\AuditLog;
 use App\Models\Credential;
 use App\Models\Device;
+use App\Models\DeviceInterface;
+use App\Models\DeviceInterfaceSnapshot;
 use App\Models\DeviceTelemetrySnapshot;
 use App\Models\Site;
 use App\Models\Subnet;
@@ -12,6 +14,7 @@ use App\Models\Topology;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
@@ -554,5 +557,234 @@ class GunodeApiTest extends TestCase
 
         Http::assertSent(fn ($req) => $req->url() === 'https://api.fonnte.com/send'
             && $req->hasHeader('Authorization', 'fonnte_tok_9876'));
+    }
+
+    public function test_security_unauthenticated_block_logout_revocation_rate_limit_and_self_demotion(): void
+    {
+        // Unauthenticated requests MUST receive 401
+        $this->getJson('/api/me')->assertUnauthorized();
+        $this->getJson('/api/devices')->assertUnauthorized();
+        $this->getJson('/api/credentials')->assertUnauthorized();
+        $this->getJson('/api/users')->assertUnauthorized();
+        $this->getJson('/api/audit-logs')->assertUnauthorized();
+        $this->postJson('/api/monitoring/poll')->assertUnauthorized();
+
+        // Wrong password & SQLi payload rejected with 422
+        $this->postJson('/api/login', [
+            'username' => 'admin',
+            'password' => 'wrong-pass',
+        ])->assertStatus(422);
+
+        $this->postJson('/api/login', [
+            'username' => "admin' OR '1'='1",
+            'password' => 'secret123',
+        ])->assertStatus(422);
+
+        // Login -> Logout -> Reusing revoked token MUST fail with 401
+        $login = $this->postJson('/api/login', [
+            'username' => 'admin',
+            'password' => 'secret123',
+        ])->assertOk();
+        $token = $login->json('token');
+
+        $this->withHeader('Authorization', "Bearer {$token}")
+            ->postJson('/api/logout')
+            ->assertOk();
+
+        // Clear Sanctum in-memory guard cache before verifying revoked token
+        $this->app['auth']->forgetGuards();
+        $this->withHeader('Authorization', "Bearer {$token}")
+            ->getJson('/api/me')
+            ->assertUnauthorized();
+
+        // Brute-force login rate limiter triggers 429 after 10 attempts/min (already made 3 login calls above)
+        for ($i = 0; $i < 7; $i++) {
+            $this->postJson('/api/login', [
+                'username' => 'admin',
+                'password' => 'bad',
+            ])->assertStatus(422);
+        }
+        $this->postJson('/api/login', [
+            'username' => 'admin',
+            'password' => 'bad',
+        ])->assertStatus(429);
+
+        // Admin cannot demote their own active role
+        Sanctum::actingAs($this->admin);
+        $this->putJson("/api/users/{$this->admin->id}", [
+            'role' => 'viewer',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['role']);
+    }
+
+    public function test_site_multi_provider_crud_and_backup_provider_ping(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $res = $this->postJson('/api/sites', [
+            'name' => 'Jakarta DC',
+            'code' => 'JKT-DC',
+            'providers' => [
+                [
+                    'name' => 'Moratelindo',
+                    'bandwidth_mbps' => 500,
+                    'bandwidth_type' => 'Dedicated',
+                    'gateway_ip' => '119.235.208.161',
+                    'gateway_status' => 'online',
+                    'latency_ms' => 2.1,
+                    'public_ip' => '119.235.208.160/29',
+                ],
+                [
+                    'name' => 'iForte Backup',
+                    'bandwidth_mbps' => 200,
+                    'bandwidth_type' => 'Broadband',
+                    'gateway_ip' => '103.55.10.1',
+                    'gateway_status' => 'timeout',
+                    'public_ip' => '103.55.10.2/30',
+                ],
+            ],
+        ])->assertCreated()
+            ->assertJsonPath('data.network_provider', 'Moratelindo')
+            ->assertJsonPath('data.uplink_status', 'degraded')
+            ->assertJsonCount(2, 'data.providers_json')
+            ->assertJsonPath('data.providers_json.1.name', 'iForte Backup');
+
+        $siteId = $res->json('data.id');
+
+        // Ping backup provider (index 1) with loopback IP updates provider[1] without overwriting primary gateway
+        $this->postJson('/api/sites/ping', [
+            'gateway_ip' => '127.0.0.1',
+            'site_id' => $siteId,
+            'provider_index' => 1,
+        ])->assertOk()
+            ->assertJsonPath('protocol', 'ICMP');
+
+        $fresh = Site::findOrFail($siteId);
+        $this->assertSame('119.235.208.161', $fresh->gateway_ip);
+        $this->assertSame('127.0.0.1', $fresh->providers_json[1]['gateway_ip']);
+    }
+
+    public function test_per_interface_snmp_endpoints_short_timelines_and_live_ping(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        $this->routerA->update([
+            'primary_ip' => '127.0.0.1',
+            'monitor_mode' => 'icmp_snmp',
+        ]);
+
+        DeviceInterface::create([
+            'device_id' => $this->routerA->id,
+            'if_index' => 7,
+            'name' => 'Eth2 - MORATEL',
+            'alias' => 'INET - MORATEL',
+            'admin_status' => 'up',
+            'oper_status' => 'up',
+            'speed_mbps' => 1000,
+            'in_mbps' => 12.5,
+            'out_mbps' => 4.2,
+            'polled_at' => now(),
+        ]);
+
+        DeviceInterfaceSnapshot::create([
+            'device_id' => $this->routerA->id,
+            'if_index' => 7,
+            'oper_status' => 'up',
+            'in_mbps' => 12.5,
+            'out_mbps' => 4.2,
+            'polled_at' => now()->subMinutes(2),
+        ]);
+
+        $this->getJson("/api/monitoring/devices/{$this->routerA->id}/interfaces")
+            ->assertOk()
+            ->assertJsonCount(1, 'interfaces')
+            ->assertJsonPath('interfaces.0.name', 'Eth2 - MORATEL');
+
+        foreach (['5M', '15M', '30M'] as $range) {
+            $this->getJson("/api/monitoring/devices/{$this->routerA->id}/interfaces/7/metrics?range={$range}")
+                ->assertOk()
+                ->assertJsonPath('range', $range)
+                ->assertJsonCount(1, 'snapshots');
+        }
+
+        $this->getJson("/api/monitoring/devices/{$this->routerA->id}/live-ping")
+            ->assertOk()
+            ->assertJsonPath('ok', true)
+            ->assertJsonPath('device_id', $this->routerA->id);
+    }
+
+    public function test_security_denies_file_uploads_scripts_xss_and_unsafe_urls(): void
+    {
+        Sanctum::actingAs($this->admin);
+
+        // 1. File uploads MUST be denied with 415 Unsupported Media Type
+        $fakePhp = UploadedFile::fake()->create('shell.php', 4, 'application/x-php');
+        $this->post('/api/devices', [
+            'site_id' => $this->siteA->id,
+            'name' => 'Upload Test',
+            'type' => 'server',
+            'file' => $fakePhp,
+        ], ['Accept' => 'application/json'])->assertStatus(415);
+
+        // 2. Script / HTML / XSS inputs MUST be denied with 422
+        $this->postJson('/api/sites', [
+            'name' => '<script>alert(1)</script>',
+            'code' => 'XSS-01',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['name']);
+
+        $this->postJson('/api/devices', [
+            'site_id' => $this->siteA->id,
+            'name' => 'Router Test',
+            'type' => 'router',
+            'notes' => '<img src=x onerror=alert(document.cookie)>',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['notes']);
+
+        $this->postJson('/api/devices', [
+            'site_id' => $this->siteA->id,
+            'name' => 'javascript:alert(1)',
+            'type' => 'router',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['name']);
+
+        // 3. URL inputs in non-URL text fields MUST be denied with 422
+        $this->postJson('/api/sites', [
+            'name' => 'Site Normal',
+            'code' => 'URL-01',
+            'address' => 'https://evil.example.com/phish',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['address']);
+
+        $this->postJson('/api/devices', [
+            'site_id' => $this->siteA->id,
+            'name' => 'Device URL Test',
+            'type' => 'server',
+            'notes' => 'Visit www.malicious-site.com',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['notes']);
+
+        // 4. Dangerous schemes & SSRF loopback/metadata on whitelisted whatsapp_api_url MUST be denied
+        $this->putJson('/api/monitoring/settings', [
+            'whatsapp_api_url' => 'file:///etc/passwd',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['whatsapp_api_url']);
+
+        $this->putJson('/api/monitoring/settings', [
+            'whatsapp_api_url' => 'http://127.0.0.1:5432/',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['whatsapp_api_url']);
+
+        $this->putJson('/api/monitoring/settings', [
+            'whatsapp_api_url' => 'http://169.254.169.254/latest/meta-data/',
+        ])->assertStatus(422)
+            ->assertJsonValidationErrors(['whatsapp_api_url']);
+
+        // 5. Legitimate external HTTPS WhatsApp API URL + OWASP headers still pass
+        $this->putJson('/api/monitoring/settings', [
+            'whatsapp_api_url' => 'https://api.fonnte.com/send',
+        ])->assertOk()
+            ->assertHeader('X-Content-Type-Options', 'nosniff')
+            ->assertHeader('X-Frame-Options', 'DENY');
     }
 }

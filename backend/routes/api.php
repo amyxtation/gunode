@@ -12,8 +12,8 @@ use App\Http\Controllers\Api\SubnetController;
 use App\Http\Controllers\Api\TopologyController;
 use Illuminate\Support\Facades\Route;
 
-// Public Authentication Endpoint (PRD 03)
-Route::post('/login', [AuthController::class, 'login']);
+// Public Authentication Endpoint (PRD 03) — rate-limited against brute-force
+Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
 
 // Protected RESTful API (Sanctum Token / Cookie Auth)
 Route::middleware('auth:sanctum')->group(function (): void {
